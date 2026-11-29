@@ -1,0 +1,51 @@
+name: Android apk yap
+
+on:
+  workflow_dispatch:
+
+env:
+  SITE_URL: https://black061.github.io/Cs2EKIP/
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android projesini hazirla
+        run: |
+          mkdir and && cd and
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          mkdir www
+          echo '<!doctype html><title>Yanki</title>' > www/index.html
+          cat > capacitor.config.json <<EOF
+          {
+            "appId": "com.yanki.app",
+            "appName": "Yanki",
+            "webDir": "www",
+            "server": { "url": "${SITE_URL}", "cleartext": false }
+          }
+          EOF
+          npx cap add android
+          sed -i 's#<application#<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application#' android/app/src/main/AndroidManifest.xml
+      - name: apk olustur
+        working-directory: and/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../../Yanki.apk
+      - name: Indirme surumu olustur
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete indir-android --yes --cleanup-tag --repo "${{ github.repository }}" || true
+          gh release create indir-android Yanki.apk --repo "${{ github.repository }}" --title "Yanki Android" --notes "Android icin uygulama: Yanki.apk"
