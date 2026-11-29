@@ -688,3 +688,10 @@ body.is-dragging .room-item { transition: background .1s; }
 
 #installSettings svg { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
 #installRow[hidden] { display: none; }
+
+/* Küçültülmüş "uygulamayı indir": köşede küçük yuvarlak simge */
+.install-mini { position: fixed; z-index: 70; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border-radius: 50%; border: 1px solid var(--line-2); background: var(--ink-3); color: var(--amber); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); cursor: pointer; }
+.install-mini[hidden] { display: none; }
+.install-mini:hover, .install-mini:focus-visible { background: var(--ink-4); }
+.install-mini svg { width: 18px; height: 18px; }
+@media (display-mode: standalone) { .install-mini { display: none; } }

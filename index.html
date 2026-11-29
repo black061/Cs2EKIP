@@ -509,8 +509,10 @@
     <img src="icons/icon-192.png" alt="" width="32" height="32">
     <div class="ib-text"><strong>Uygulamayı indir</strong><span id="ibHint">Ana ekrana ekle, hızlı aç.</span></div>
     <button id="ibInstall" class="btn btn-primary btn-xs" type="button">İndir</button>
+    <button id="ibMini" class="ib-close" type="button" aria-label="Küçült" title="Küçült">&minus;</button>
     <button id="ibLater" class="ib-close" type="button" aria-label="Kapat" title="Kapat">×</button>
   </div>
+  <button id="installMini" class="install-mini" type="button" aria-label="Uygulamayı indir" title="Uygulamayı indir" hidden><span data-icon="download"></span></button>
   <script>
     /* Uygulama olarak yükle (PWA): servis çalışanı + arada çıkan "uygulamayı indir" bildirimi */
     if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
@@ -523,6 +525,7 @@
       var deferred = null, shownAt = 0;
       var box = document.getElementById('installBanner'), hint = document.getElementById('ibHint');
       var yes = document.getElementById('ibInstall'), later = document.getElementById('ibLater');
+      var miniBtn = document.getElementById('ibMini'), chip = document.getElementById('installMini');
       var menuBtn = document.getElementById('installMenu'), setBtn = document.getElementById('installSettings'), setHint = document.getElementById('installHint');
       var MSG_IOS = 'Paylaş simgesi → “Ana Ekrana Ekle”';
       var MSG_OK = 'Ana ekrana ekle, hızlı aç.';
@@ -536,8 +539,10 @@
       }
       if (menuBtn) menuBtn.hidden = false;                  // kalıcı seçenek: yan panelde simge + ayarlarda yazılı düğme
 
-      function hide() { box.hidden = true; }
+      function hide() { box.hidden = true; if (chip) chip.hidden = true; }
+      function chipSync() { if (chip) chip.hidden = !(st.mini && !st.installed && (deferred || ios)); }   // küçültülmüşse yalnızca küçük simge görünür
       function snooze() {                                    // ilk kez 3 gün, sonra 7, sonra 14 gün sus
+        st.mini = false;
         st.count = (st.count || 0) + 1;
         st.snoozeUntil = Date.now() + (st.count < 2 ? 3 : st.count < 3 ? 7 : 14) * DAY;
         save(); hide();
@@ -550,8 +555,11 @@
         if (document.querySelector('dialog[open], #callWin:not([hidden]), #callScreen:not([hidden])')) return false;   // konuşurken rahatsız etme
         return true;
       }
-      function paint(msg, canInstall) { hint.textContent = msg; yes.hidden = !canInstall; box.hidden = false; }
+      function paint(msg, canInstall) { hint.textContent = msg; yes.hidden = !canInstall; if (st.mini) { st.mini = false; save(); } if (chip) chip.hidden = true; box.hidden = false; }
+      function minimize() { st.mini = true; save(); box.hidden = true; chipSync(); }
+      function expand() { st.mini = false; save(); paint(ios && !deferred ? MSG_IOS : MSG_OK, !!deferred); }
       function show() {
+        if (st.mini) { chipSync(); return; }                 // küçültülmüş: kartı tekrar açma
         if (!due()) return;
         shownAt = Date.now();
         paint(ios && !deferred ? MSG_IOS : MSG_OK, !!deferred);
@@ -570,10 +578,13 @@
         if (fromSettings && setHint) setHint.textContent = msg;
         else paint(msg, false);
       }
-      window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferred = e; });
+      window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferred = e; chipSync(); });
       window.addEventListener('appinstalled', function () { st.installed = true; save(); hide(); if (menuBtn) menuBtn.hidden = true; var r = document.getElementById('installRow'); if (r) r.hidden = true; });
       yes.addEventListener('click', doInstall);
       later.addEventListener('click', snooze);
+      if (miniBtn) miniBtn.addEventListener('click', minimize);
+      if (chip) chip.addEventListener('click', expand);
+      chipSync();
       if (menuBtn) menuBtn.addEventListener('click', function () { manual(false); });
       if (setBtn) setBtn.addEventListener('click', function () { manual(true); });
       setTimeout(show, 20000);                               // sayfa açıldıktan 20 sn sonra

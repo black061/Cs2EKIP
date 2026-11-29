@@ -328,11 +328,19 @@ async function enterApp(user) {
   $('#meName').textContent = me.name;
   $('#meAvatar').replaceWith(Object.assign(avatarEl(me.name, 'avatar avatar-sm'), { id: 'meAvatar' }));
 
+  // Önceki oturumdan kalan aynı adlı kanallar varsa temizle (yoksa "cannot add postgres_changes callbacks ... after subscribe()" hatası çıkar)
+  for (const ch of sb.getChannels()) {
+    if (['mod-actions', 'site-settings', 'rooms-feed', 'lobby', 'dm-feed', 'call-feed'].some((n) => ch.topic === 'realtime:' + n)) sb.removeChannel(ch);
+  }
   try { await sb.realtime.setAuth(); } catch { /* yoksay */ }
+  if (appUserId !== user.id) return;                 // beklerken çıkış yapıldı
   if (!(await loadProfile(user))) return;
+  if (appUserId !== user.id) return;
   await loadSiteSettings();
+  if (appUserId !== user.id) return;
   startModFeeds();
   await loadRooms();
+  if (appUserId !== user.id) return;
   startRoomsFeed();
   startLobby();
   showInvite();
@@ -2388,8 +2396,19 @@ function paintBadge() {
 }
 
 /* ---------- Başlat / durdur ---------- */
-async function initMessaging() {
+let msgInit = null;
+function initMessaging() {
+  if (dmFeedCh || callFeedCh) return Promise.resolve();   // kanallar zaten kurulu
+  if (msgInit) return msgInit;                            // kurulum sürüyor: ikinci kez başlatma
+  msgInit = doInitMessaging().finally(() => { msgInit = null; });
+  return msgInit;
+}
+async function doInitMessaging() {
+  const uid = me.uid;
   await loadConvs();
+  if (!appUserId || !me || me.uid !== uid) return;        // beklerken çıkış yapıldı / hesap değişti
+  // Eski oturumdan kalan aynı adlı kanal varsa temizle (aksi halde .on() abone olmuş kanala eklenmeye çalışılır)
+  for (const ch of sb.getChannels()) if (ch.topic === 'realtime:dm-feed' || ch.topic === 'realtime:call-feed') sb.removeChannel(ch);
   dmFeedCh = sb.channel('dm-feed')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dms', filter: `receiver=eq.${me.uid}` }, (p) => onDmRow(p.new))
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dms', filter: `sender=eq.${me.uid}` }, (p) => onDmRow(p.new))
