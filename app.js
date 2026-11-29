@@ -532,11 +532,12 @@ function renderRooms() {
         if (u.uid && u.uid !== me.uid) {
           bindDrag(row, u.uid, u.name, r.id);
           row.classList.add('has-menu');
-          row.title = 'Sağ tıkla: işlemler';
-          row.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLobbyMenu(u, { x: ev.clientX, y: ev.clientY }); });
+          row.title = 'Tıkla ya da sağ tıkla: işlemler';
+          row.addEventListener('click', (ev) => { ev.stopPropagation(); sideUserMenu(u, { x: ev.clientX, y: ev.clientY }); });
+          row.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); sideUserMenu(u, { x: ev.clientX, y: ev.clientY }); });
           const mb = el('button', 'icon-btn room-user-menu'); mb.type = 'button'; mb.setAttribute('aria-label', `${u.name} için işlemler`);
           mb.innerHTML = svg('more');
-          mb.onclick = (ev) => { ev.stopPropagation(); openLobbyMenu(u, null, mb); };
+          mb.onclick = (ev) => { ev.stopPropagation(); sideUserMenu(u, null, mb); };
           row.append(mb);
         }
         ul.append(row);
@@ -1272,6 +1273,11 @@ function renderGrid() {
       ring.append(mb);
       tile.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openUserMenu(id, { x: ev.clientX, y: ev.clientY }); });
       bindDrag(tile, m.uid, m.name, current.id);
+      for (const part of [ring.querySelector('.avatar'), tile.querySelector('.tile-name')]) {
+        if (!part) continue;
+        part.style.cursor = 'pointer';
+        part.addEventListener('click', (ev) => { ev.stopPropagation(); openUserMenu(id, { x: ev.clientX, y: ev.clientY }); });
+      }
     }
     if (m.whisper) tile.append(el('div', 'tile-whisper', whisperWith === id ? '🔒 seninle özel konuşuyor' : '🔒 özel konuşmada'));
     if (localMuted.has(id)) tile.append(el('div', 'tile-whisper', 'sesi sende kapalı'));
@@ -1676,6 +1682,11 @@ function promptBan(uid, name) {
   const h = Number(String(hrs).replace(',', '.'));
   const until = hrs.trim() && h > 0 ? new Date(Date.now() + h * 3600e3).toISOString() : null;
   modAction(uid, 'ban', reason.trim(), until);
+}
+/* Sol liste: aynı odadaysan tam menü (hoparlör, ses seviyesi, özel arama/paylaşım…), değilse kısa menü */
+function sideUserMenu(u, pt, btn) {
+  if (current && u.tab && u.tab !== me.tab && participants.has(u.tab)) return openUserMenu(u.tab, pt, btn);
+  openLobbyMenu(u, pt, btn);
 }
 /* Sol listedeki (başka odadaki ya da bu odadaki) kullanıcı için menü */
 function openLobbyMenu(u, pt, btn, chat = false) {
