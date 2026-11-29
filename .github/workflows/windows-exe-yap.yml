@@ -1,0 +1,72 @@
+name: Windows exe yap
+
+on:
+  workflow_dispatch:
+
+env:
+  SITE_URL: https://black061.github.io/Cs2EKIP/
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Windows projesini hazirla
+        run: |
+          mkdir win && cd win
+          mkdir build
+          ICON=$(find .. -name icon-512.png -not -path "*/node_modules/*" | head -1)
+          if [ -n "$ICON" ]; then cp "$ICON" build/icon.png; fi
+          cat > package.json <<'EOF'
+          {
+            "name": "yanki",
+            "version": "1.0.0",
+            "description": "Yanki sesli sohbet",
+            "author": "Yanki",
+            "main": "main.js",
+            "build": {
+              "appId": "com.yanki.app",
+              "productName": "Yanki",
+              "files": ["main.js"],
+              "win": { "target": "nsis", "artifactName": "Yanki-Kurulum.exe" },
+              "nsis": { "oneClick": true, "perMachine": false }
+            }
+          }
+          EOF
+          cat > main.js <<'EOF'
+          const { app, BrowserWindow, session, shell, desktopCapturer } = require('electron');
+          const SITE = process.env.YANKI_URL || 'SITE_URL_BURAYA';
+          function create() {
+            const w = new BrowserWindow({ width: 1200, height: 800, backgroundColor: '#140F2B', autoHideMenuBar: true });
+            w.loadURL(SITE);
+            w.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+          }
+          app.whenReady().then(() => {
+            const ses = session.defaultSession;
+            ses.setPermissionRequestHandler((wc, perm, cb) => cb(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write'].includes(perm)));
+            ses.setDisplayMediaRequestHandler((req, cb) => {
+              desktopCapturer.getSources({ types: ['screen', 'window'] }).then((s) => cb({ video: s[0] })).catch(() => cb({}));
+            });
+            create();
+          });
+          app.on('window-all-closed', () => app.quit());
+          EOF
+          sed -i "s#SITE_URL_BURAYA#${SITE_URL}#" main.js
+          npm install --save-dev electron@33 electron-builder@25
+      - name: exe olustur
+        working-directory: win
+        run: npx electron-builder --win --publish never
+      - name: Indirme surumu olustur
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete indir-windows --yes --cleanup-tag --repo "${{ github.repository }}" || true
+          gh release create indir-windows win/dist/Yanki-Kurulum.exe --repo "${{ github.repository }}" --title "Yanki Windows" --notes "Windows icin kurulum dosyasi: Yanki-Kurulum.exe"
