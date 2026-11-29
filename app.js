@@ -139,7 +139,7 @@ const shareOk = (id) => !shareTo || shareTo === id;
 let myProfile = null;              // { is_admin, banned, roles: {name,color,perms,position} }
 let myPerms = new Set(['share']);
 let siteSettings = {};
-let actionsCh = null, siteCh = null;
+let actionsCh = null, siteCh = null, dmCh = null;
 const can = (p) => !!(myProfile && (myProfile.is_admin || myPerms.has(p)));
 
 /* ============================================================
@@ -372,6 +372,7 @@ function startModFeeds() {
       { event: 'INSERT', schema: 'public', table: 'admin_actions', filter: `target_uid=eq.${me.uid}` },
       (p) => onModAction(p.new))
     .subscribe();
+  startDmFeed();
   siteCh = sb
     .channel('site-settings')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, (p) => {
@@ -406,8 +407,8 @@ async function onModAction(a) {
 
 function exitApp() {
   appUserId = null;
-  for (const ch of [lobbyCh, roomsCh, actionsCh, siteCh]) if (ch) sb.removeChannel(ch);
-  lobbyCh = roomsCh = actionsCh = siteCh = null;
+  for (const ch of [lobbyCh, roomsCh, actionsCh, siteCh, dmCh]) if (ch) sb.removeChannel(ch);
+  lobbyCh = roomsCh = actionsCh = siteCh = dmCh = null;
   myProfile = null; myPerms = new Set(['share']);
   rooms = [];
   lobbyUsers = new Map();
@@ -458,7 +459,7 @@ function startLobby() {
       const m = metas[metas.length - 1];
       if (!m || !m.roomId) continue;
       if (!map.has(m.roomId)) map.set(m.roomId, []);
-      map.get(m.roomId).push({ tab: m.tab, name: m.name, uid: m.uid });
+      map.get(m.roomId).push({ tab: m.tab, name: m.name, uid: m.uid, muted: !!m.muted, deafened: !!m.deafened });
     }
     lobbyUsers = map;
     renderRooms();
@@ -467,8 +468,16 @@ function startLobby() {
     if (status === 'SUBSCRIBED') trackLobby();
   });
 }
+const lobbyMuted = () => deafened || (muted && !settings.ptt);   // bas-konuş açıkken susturulmuş sayılmaz
+let lobbyKey = '';
+function syncLobbyState() {
+  const k = `${current ? current.id : ''}|${lobbyMuted()}|${deafened}`;
+  if (k === lobbyKey) return;
+  lobbyKey = k;
+  trackLobby();
+}
 const trackLobby = () =>
-  lobbyCh && lobbyCh.track({ tab: me.tab, name: me.name, uid: me.uid, roomId: current ? current.id : null });
+  lobbyCh && lobbyCh.track({ tab: me.tab, name: me.name, uid: me.uid, roomId: current ? current.id : null, muted: !!current && lobbyMuted(), deafened: !!current && deafened });
 
 function renderRooms() {
   const list = $('#roomList');
@@ -510,6 +519,12 @@ function renderRooms() {
       for (const u of users) {
         const row = el('div', 'room-user');
         row.append(avatarEl(u.name), el('span', '', u.name));
+        if (u.deafened || u.muted) {
+          const bd = el('span', 'room-user-badge');
+          bd.innerHTML = svg(u.deafened ? 'headphones-off' : 'mic-off');
+          bd.title = u.deafened ? 'Sesi kapalı' : 'Mikrofonu kapalı';
+          row.append(bd);
+        }
         bindUserMenu(row, u.tab, r);
         bindUserDrag(row, () => ({ tab: u.tab, uid: u.uid, name: u.name, roomId: r.id }));
         ul.append(row);
@@ -1282,6 +1297,7 @@ function renderGrid() {
 
 /* ---------- Kontrol çubuğu ---------- */
 function applyAudioState() {
+  syncLobbyState();
   if (!muted) audioCtx();                               // askıya alınmış ses bağlamı susturmayı kaldırınca sessiz kalmasın
   if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
   peers.forEach((p) => { p.audio.muted = hearMuted(p.id); if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); applyAudioGate(p); });
@@ -1645,7 +1661,7 @@ window.addEventListener('resize', closeMenu);
 async function modAction(target, act, reason, roomOverride) {
   const { error } = await sb.rpc('mod_action', { target, act, room: roomOverride || (current ? current.id : null), reason: reason || null });
   if (error) return toast(error.message || 'İşlem yapılamadı.', true);
-  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.', move: 'Üye taşındı.' }[act] || 'Tamam.');
+  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.', move: 'Üye taşındı.', unban: 'Ban kaldırıldı.' }[act] || 'Tamam.');
 }
 const nameOf = (id) => { const m = participants.get(id); return (m && m.name) || 'Biri'; };
 function whisperName(id) { return nameOf(id); }
@@ -1840,6 +1856,80 @@ document.addEventListener('pointercancel', () => endDrag(false));
 document.addEventListener('touchmove', (ev) => { if (dragState && dragState.active) ev.preventDefault(); }, { passive: false });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') endDrag(false); });
 
+
+/* ============================================================
+   Özel mesaj (DM): odada olmasanız da iki kişi birbirine yazabilir
+   ============================================================ */
+let dmPeer = null;                                   // { uid, name }
+const dmDlg = $('#dmDlg');
+function dmRow(m) {
+  const mine = m.sender_uid === me.uid;
+  const name = mine ? me.name : (m.sender_name || (dmPeer && dmPeer.name) || 'Biri');
+  const row = el('div', 'msg' + (mine ? ' is-me' : ''));
+  const body = el('div', 'msg-body');
+  const head = el('div', 'msg-head');
+  const t = new Date(m.created_at);
+  head.append(el('strong', '', name), el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })));
+  body.append(head, lineEl(m.body));
+  row.append(avatarEl(name), body);
+  return row;
+}
+function dmAppend(m) {
+  const box = $('#dmMsgs');
+  const empty = box.querySelector('.msgs-empty');
+  if (empty) empty.remove();
+  if (box.querySelector(`[data-id="${m.id}"]`)) return;
+  const row = dmRow(m);
+  row.dataset.id = m.id;
+  box.append(row);
+  box.scrollTop = box.scrollHeight;
+}
+async function openDM(uid, name) {
+  if (!uid || uid === me.uid) return;
+  dmPeer = { uid, name: name || 'Kullanıcı' };
+  $('#dmTitle').textContent = `${dmPeer.name} · özel mesaj`;
+  const box = $('#dmMsgs');
+  box.replaceChildren(el('p', 'msgs-empty', 'Mesajlar yükleniyor…'));
+  if (!dmDlg.open) dmDlg.showModal();
+  $('#dmInput').focus();
+  const { data, error } = await sb.from('dm_messages').select('*')
+    .or(`and(sender_uid.eq.${me.uid},recipient_uid.eq.${uid}),and(sender_uid.eq.${uid},recipient_uid.eq.${me.uid})`)
+    .order('created_at', { ascending: false }).limit(100);
+  if (!dmPeer || dmPeer.uid !== uid) return;
+  if (error) { box.replaceChildren(el('p', 'msgs-empty', 'Mesajlar yüklenemedi. ozelmesaj.sql dosyasını çalıştırdın mı?')); return; }
+  box.replaceChildren();
+  if (!data.length) box.append(el('p', 'msgs-empty', 'Henüz mesaj yok. İlk mesajı sen yaz.'));
+  data.reverse().forEach(dmAppend);
+}
+dmDlg.addEventListener('close', () => { dmPeer = null; });
+const dmInput = $('#dmInput');
+dmInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#dmForm').requestSubmit(); }
+});
+$('#dmForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = dmInput.value.trim();
+  if (!body || !dmPeer) return;
+  dmInput.value = '';
+  const to = dmPeer.uid;
+  const { data, error } = await sb.from('dm_messages').insert({ recipient_uid: to, body }).select().single();
+  if (error) { dmInput.value = body; return toast('Mesaj gönderilemedi.', true); }
+  if (dmPeer && dmPeer.uid === to) dmAppend(data);
+});
+function startDmFeed() {
+  dmCh = sb.channel('dm-feed')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages', filter: `recipient_uid=eq.${me.uid}` }, (p) => onDm(p.new))
+    .subscribe();
+}
+function onDm(m) {
+  if (dmDlg.open && dmPeer && dmPeer.uid === m.sender_uid) return dmAppend(m);
+  const t = el('div', 'toast dm-toast');
+  t.append(el('strong', '', `${m.sender_name || 'Biri'} sana özel mesaj gönderdi`), el('small', '', m.body.length > 80 ? m.body.slice(0, 80) + '…' : m.body));
+  t.onclick = () => { t.remove(); openDM(m.sender_uid, m.sender_name); };
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), 9000);
+}
+
 /* Ortak menü yerleştirme */
 function placeMenu(menu, pt) {
   document.body.append(menu);
@@ -1879,6 +1969,7 @@ function openSelfMenu(pt) {
 /* Başka bir odadaki kişi: odaya katıl */
 function openLobbyUserMenu(u, room, pt) {
   const { menu, add } = newMenu(u.name);
+  if (u.uid) add('Özel mesaj gönder', () => openDM(u.uid, u.name));
   add(`“${room.name}” odasına katıl`, () => joinRoom(room));
   menu.append(el('div', 'menu-title', 'Sustur, ses seviyesi, özel arama ve özel ekran için aynı odada olmanız gerekir'));
   placeMenu(menu, pt);
@@ -1901,7 +1992,7 @@ function bindUserMenu(node, id, room) {
 }
 
 /* ---------- Sağ tık menüsü: kullanıcı işlemleri + sohbet işlemleri ---------- */
-function openUserMenu(id, pt, btn, chat = false) {
+function openUserMenu(id, pt, btn, chat = false, ctx = null) {
   closeMenu();
   const m = id ? participants.get(id) : null;
   if (id && (!m || id === me.tab)) id = null;
@@ -1915,7 +2006,7 @@ function openUserMenu(id, pt, btn, chat = false) {
     menu.append(b);
   };
   const sep = () => menu.append(el('div', 'menu-sep'));
-  menu.append(el('div', 'menu-title', id ? m.name : 'Sohbet'));
+  menu.append(el('div', 'menu-title', id ? m.name : (ctx && ctx.name ? ctx.name : 'Sohbet')));
 
   if (id) {
     if (localMuted.has(id)) add('Susturmayı kaldır (sesini aç)', () => setLocalMute(id, false));
@@ -1929,6 +2020,7 @@ function openUserMenu(id, pt, btn, chat = false) {
     row.onclick = (e) => e.stopPropagation();
     menu.append(row);
     sep();
+    if (m.uid) add('Özel mesaj gönder', () => openDM(m.uid, m.name));
     if (whisperWith === id) add('Özel aramayı bitir', () => endWhisper(true));
     else add('Özel arama (yalnızca ikiniz konuşursunuz)', () => askWhisper(id));
     if (screenStream && shareTo === id) add('Özel ekran paylaşımını durdur', () => stopShare(true));
@@ -1947,8 +2039,25 @@ function openUserMenu(id, pt, btn, chat = false) {
       }, true);
     }
   }
+  /* Sohbetteki bir mesajın sahibi (odada olmasa bile) */
+  if (ctx && ctx.uid && ctx.uid !== me.uid && !id) {
+    add('Özel mesaj gönder', () => openDM(ctx.uid, ctx.name));
+    const loc = findUserRoom(ctx.uid);
+    if (loc) add(`Sesli konuşmak için “${loc.name}” odasına katıl`, () => joinRoom(loc));
+    else menu.append(el('div', 'menu-title', 'Şu an hiçbir odada değil'));
+    if (can('ban')) {
+      sep();
+      add('Banla…', () => banPrompt(ctx.uid, ctx.name), true);
+      add('Banı kaldır', () => modAction(ctx.uid, 'unban'));
+    }
+  }
+  if (chat && ctx && ctx.mid && (ctx.uid === me.uid || can('delete_messages'))) {
+    sep();
+    add('Bu mesajı sil', () => deleteMessage(ctx.mid), true);
+  }
   if (chat) {
-    if (id) sep();
+    if (id || (ctx && ctx.uid)) sep();
+    if (can('ban')) add('Banı kaldır (kullanıcı adı yaz)…', unbanPrompt);
     add('Sohbeti temizle (yalnızca bende)', () => clearChatView(false));
     if (can('delete_messages')) add('Sohbeti herkes için temizle…', clearChatAll, true);
   }
@@ -1958,15 +2067,80 @@ function openUserMenu(id, pt, btn, chat = false) {
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
 }
 
+
+/* ---------- Sohbet menüsü yardımcıları ---------- */
+function findUserRoom(uid) {
+  for (const [roomId, list] of lobbyUsers) {
+    if (list.some((u) => u.uid === uid)) return rooms.find((r) => r.id === roomId) || null;
+  }
+  return null;
+}
+function banPrompt(uid, name) {
+  const reason = prompt(`${name} neden banlanıyor? (isteğe bağlı)`, '');
+  if (reason === null) return;
+  modAction(uid, 'ban', reason.trim());
+}
+async function unbanPrompt() {
+  const { data: banned, error } = await sb.from('public_profiles').select('id,username').eq('banned', true).order('username');
+  const list = !error && banned ? banned : null;
+  if (list && !list.length) return toast('Şu an banlı kullanıcı yok.');
+  const hint = list ? `Banlı kullanıcılar: ${list.map((b) => b.username).join(', ')}\n\n` : '';
+  const name = prompt(`${hint}Banı kaldırılacak kullanıcı adı:`, '');
+  if (!name || !name.trim()) return;
+  const wanted = name.trim();
+  let target = list && list.find((b) => b.username.toLowerCase() === wanted.toLowerCase());
+  if (!target) {
+    const { data } = await sb.from('public_profiles').select('id,username,banned').ilike('username', wanted.replace(/[\\%_]/g, '\\$&')).limit(1);
+    target = data && data[0];
+    if (target && !target.banned) return toast(`${target.username} zaten banlı değil.`, true);
+  }
+  if (!target) return toast('Bu adla bir kullanıcı bulunamadı.', true);
+  modAction(target.id, 'unban');
+}
+function removeMsgEl(mid) {
+  if (mid === undefined || mid === null) return;
+  const line = document.querySelector(`#msgs .msg-line[data-mid="${mid}"]`);
+  if (!line) return;
+  const body = line.parentElement;
+  line.remove();
+  if (body && body.classList.contains('msg-body') && !body.querySelector('.msg-line')) {
+    const row = body.closest('.msg');
+    if (lastMsg && lastMsg.body === body) lastMsg = null;
+    if (row) row.remove();
+  }
+}
+async function deleteMessage(mid) {
+  const { error, count } = await sb.from('messages').delete({ count: 'exact' }).eq('id', mid);
+  if (error) return toast(error.message || 'Mesaj silinemedi.', true);
+  if (!count) return toast('Mesaj silinemedi (silme izni yok).', true);
+  removeMsgEl(mid);
+  try { if (chatCh) chatCh.send({ type: 'broadcast', event: 'delmsg', payload: { id: mid } }); } catch { /* yoksay */ }
+  toast('Mesaj silindi.');
+}
+
 /* Sohbet alanında sağ tık: mesaj sahibine ait işlemler + temizleme */
+function openMsgMenu(target, pt) {
+  const row = target.closest && target.closest('.msg');
+  let ctx = null, id = null;
+  if (row && row.dataset.uid) {
+    const line = target.closest('.msg-line');
+    ctx = { uid: row.dataset.uid, name: row.dataset.name, mid: line ? line.dataset.mid : null };
+    if (ctx.uid !== me.uid) {
+      for (const [tab, pm] of participants) { if (pm.uid === ctx.uid && tab !== me.tab) { id = tab; break; } }
+    }
+  }
+  openUserMenu(id, pt, null, true, ctx);
+}
 $('#msgs').addEventListener('contextmenu', (ev) => {
   ev.preventDefault(); ev.stopPropagation();
-  const row = ev.target.closest && ev.target.closest('.msg');
-  let id = null;
-  if (row && row.dataset.uid) {
-    for (const [tab, pm] of participants) { if (pm.uid === row.dataset.uid && tab !== me.tab) { id = tab; break; } }
-  }
-  openUserMenu(id, { x: ev.clientX, y: ev.clientY }, null, true);
+  openMsgMenu(ev.target, { x: ev.clientX, y: ev.clientY });
+});
+/* İsme ya da avatara sol tık: aynı menü */
+$('#msgs').addEventListener('click', (ev) => {
+  const hit = ev.target.closest && ev.target.closest('.msg-head strong, .msg > .avatar');
+  if (!hit) return;
+  ev.stopPropagation();
+  openMsgMenu(hit, { x: ev.clientX, y: ev.clientY });
 });
 $('#btnClearChat').onclick = (ev) => { ev.stopPropagation(); openUserMenu(null, null, ev.currentTarget, true); };
 
@@ -1990,6 +2164,8 @@ function startChat(room) {
       { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${room.id}` },
       (p) => { if (current && current.id === room.id) addMessage(p.new, true); })
     .on('broadcast', { event: 'clear' }, (p) => { if (current && current.id === room.id) clearChatView(true, p.payload && p.payload.by); })
+    .on('broadcast', { event: 'delmsg' }, (p) => { if (current && current.id === room.id && p.payload) removeMsgEl(p.payload.id); })
+    .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => { if (current && current.id === room.id && p.old) removeMsgEl(p.old.id); })
     .subscribe();
 
   sb.from('messages')
@@ -2019,8 +2195,9 @@ const mentionsMe = (body) => {
   if (/(^|\s)@(herkes|everyone)(?![\p{L}\p{N}_])/iu.test(body)) return true;
   return !!me.name && new RegExp(`(^|\\s)@${escRe(me.name)}(?![\\p{L}\\p{N}_])`, 'iu').test(body);
 };
-function lineEl(body) {
+function lineEl(body, mid) {
   const p = el('p', 'msg-line');
+  if (mid !== undefined && mid !== null) p.dataset.mid = mid;
   participants.forEach((p) => { if (p.name) knownNames.add(p.name); });
   const names = [...knownNames, 'herkes', 'everyone'].filter(Boolean).sort((a, b) => b.length - a.length);
   const re = names.length ? new RegExp(`(^|\\s)(@(?:${names.map(escRe).join('|')}))(?![\\p{L}\\p{N}_])`, 'giu') : null;
@@ -2051,7 +2228,7 @@ function addMessage(m, live = false) {
   if (live && m.user_id !== me.uid && mentionsMe(m.body)) toast(`${m.username} seni etiketledi`);
 
   if (lastMsg && lastMsg.uid === m.user_id && t - lastMsg.time < 5 * 60 * 1000) {
-    lastMsg.body.append(lineEl(m.body));
+    lastMsg.body.append(lineEl(m.body, m.id));
     lastMsg.time = t;
   } else {
     const row = el('div', 'msg' + (m.user_id === me.uid ? ' is-me' : ''));
@@ -2061,7 +2238,7 @@ function addMessage(m, live = false) {
     const time = el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
     time.dateTime = t.toISOString();
     head.append(el('strong', '', m.username), time);
-    body.append(head, lineEl(m.body));
+    body.append(head, lineEl(m.body, m.id));
     row.append(avatarEl(m.username), body);
     box.append(row);
     lastMsg = { uid: m.user_id, time: t, body };

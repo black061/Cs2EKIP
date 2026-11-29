@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=19">
+  <link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
   <div class="bg" aria-hidden="true"></div>
@@ -162,6 +162,19 @@
         <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
         <button type="submit" class="btn btn-primary">Odayı aç</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- ===== Özel mesaj ===== -->
+  <dialog id="dmDlg" class="dlg dlg-wide dm-dlg">
+    <header class="dm-head">
+      <strong id="dmTitle">Özel mesaj</strong>
+      <button type="button" class="btn btn-ghost btn-xs" data-close>Kapat</button>
+    </header>
+    <div id="dmMsgs" class="msgs dm-msgs" aria-live="polite"></div>
+    <form id="dmForm" class="composer" autocomplete="off">
+      <textarea id="dmInput" rows="1" maxlength="1000" placeholder="Özel mesaj yaz" aria-label="Özel mesaj"></textarea>
+      <button class="send" type="submit" aria-label="Gönder"><span data-icon="send"></span></button>
     </form>
   </dialog>
 
@@ -318,6 +331,6 @@
     }, 5000);
   })();
 </script>
-  <script type="module" src="app.js?v=19"></script>
+  <script type="module" src="app.js?v=21"></script>
 </body>
 </html>

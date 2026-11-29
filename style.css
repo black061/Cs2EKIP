@@ -480,3 +480,17 @@ a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; c
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
 .drag-ghost { position: fixed; z-index: 100; pointer-events: none; padding: 8px 14px; border-radius: 12px; background: var(--ink-3); border: 1px solid var(--amber); color: var(--text, #fff); font-weight: 600; box-shadow: 0 14px 40px rgba(0, 0, 0, .55); white-space: nowrap; }
 .room-item.drop-target { outline: 2px dashed var(--amber); outline-offset: -2px; background: rgba(255, 190, 80, .1); border-radius: 14px; }
+
+/* Yan listede mikrofon / kulaklık kapalı simgesi */
+.room-user-badge { margin-left: auto; display: inline-flex; color: var(--rose); }
+.room-user-badge svg { width: 16px; height: 16px; }
+/* Özel mesaj penceresi */
+.dm-dlg { padding: 0; overflow: hidden; display: none; flex-direction: column; height: min(620px, calc(100dvh - 32px)); }
+.dm-dlg[open] { display: flex; }
+.dm-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); font: 700 16px/1.2 var(--display); }
+.dm-msgs { flex: 1; min-height: 0; }
+.dm-toast { display: grid; gap: 2px; cursor: pointer; border-color: var(--amber); }
+.dm-toast small { color: var(--muted); overflow-wrap: anywhere; }
+
+.msg-head strong, .msg > .avatar { cursor: pointer; }
+.msg-head strong:hover { text-decoration: underline; }
