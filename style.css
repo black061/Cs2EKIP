@@ -365,3 +365,88 @@ svg { width: 1.25em; height: 1.25em; display: block; }
   .rings i:nth-child(4) { display: none; }
   * { transition-duration: .01ms !important; }
 }
+
+
+/* ===== Ekran paylaşımı ===== */
+.shares { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; padding: 14px 24px 0; }
+.share { position: relative; margin: 0; background: #000; border-radius: 16px; overflow: hidden; border: 1px solid var(--line-2); }
+.share video { display: block; width: 100%; max-height: 52vh; object-fit: contain; background: #000; }
+.share-cap {
+  position: absolute; left: 10px; bottom: 10px; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: rgba(20, 15, 43, .75); backdrop-filter: blur(8px);
+}
+.share-fs { position: absolute; right: 10px; top: 10px; background: rgba(20, 15, 43, .75); }
+.share-self {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 14px;
+  background: rgba(255, 194, 71, .10); border: 1px solid rgba(255, 194, 71, .45); grid-column: 1 / -1; font-weight: 600;
+}
+.dock-btn.is-live { background: var(--amber); color: #241a00; }
+.dock-btn.is-live:hover { background: #FFD27A; }
+
+
+/* ===== Ayarlar penceresi taşma düzeltmesi: Kaydet düğmesi her zaman erişilebilir ===== */
+.dlg { max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; }
+.dlg .dlg-actions { position: sticky; bottom: -28px; margin: 4px -28px -28px; padding: 14px 28px 20px; background: linear-gradient(180deg, transparent, var(--ink-2) 28%); }
+.check-line { display: flex; align-items: center; gap: 10px; }
+.check-line input { accent-color: var(--amber); width: 18px; height: 18px; }
+.check-line small { color: var(--muted); }
+a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; color: inherit; }
+
+/* ===== Roller ve üye menüsü ===== */
+.tile-role { margin-top: -2px; font-size: 12px; font-weight: 700; letter-spacing: .02em; color: var(--role, var(--muted)); }
+.ring { position: relative; }
+.tile-menu { position: absolute; top: 4px; right: 4px; background: rgba(20, 15, 43, .8); opacity: 0; transition: opacity .15s; }
+.tile:hover .tile-menu, .tile:focus-within .tile-menu, .tile-menu:focus-visible { opacity: 1; }
+@media (hover: none) { .tile-menu { opacity: 1; } }
+.menu { position: fixed; z-index: 60; min-width: 200px; padding: 6px; border-radius: 14px; background: var(--ink-3); border: 1px solid var(--line-2); box-shadow: 0 18px 50px rgba(0, 0, 0, .55); display: grid; gap: 2px; }
+.menu-title { padding: 8px 12px 6px; font: 700 13px/1 var(--display); color: var(--muted); }
+.menu-item { text-align: left; border: 0; background: transparent; padding: 10px 12px; border-radius: 9px; font-weight: 500; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--ink-4); }
+.menu-item.is-danger { color: var(--rose); }
+
+/* ===== Çoklu yayın (Discord gibi izle / büyüt) ===== */
+.btn-xs { padding: 5px 10px; font-size: 12px; border-radius: 9px; background: rgba(20, 15, 43, .78); backdrop-filter: blur(8px); }
+.share-ctrl { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; align-items: center; }
+.share-ctrl .icon-btn { background: rgba(20, 15, 43, .78); }
+.share video { cursor: pointer; }
+.share.is-idle { background: var(--ink-2); }
+.share-idle { display: grid; justify-items: center; gap: 12px; padding: 26px 16px; text-align: center; }
+.share-idle .avatar { width: 56px; height: 56px; font-size: 26px; }
+.share-wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); background: rgba(0, 0, 0, .55); }
+.shares.has-focus { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.shares.has-focus .share.is-focus { grid-column: 1 / -1; }
+.shares.has-focus .share.is-focus video { max-height: 62vh; }
+.shares.has-focus .share:not(.is-focus) video { max-height: 130px; }
+.shares.has-focus .share:not(.is-focus) .share-ctrl .btn-xs:first-child { display: none; }
+
+/* ===== Canlı gecikme göstergesi ===== */
+.tile-ping { font-size: 12px; color: var(--muted); min-height: 1em; font-variant-numeric: tabular-nums; }
+.tile-ping[data-q="good"] { color: #5EE6C8; }
+.tile-ping[data-q="mid"] { color: var(--amber); }
+.tile-ping[data-q="bad"] { color: var(--rose); }
+
+/* ===== Çoklu yayın izleme (aynı anda 2+ ekran) ===== */
+.shares[data-watch="2"], .shares[data-watch="3"], .shares[data-watch="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.shares[data-watch="2"] .share video, .shares[data-watch="3"] .share video, .shares[data-watch="4"] .share video { max-height: 44vh; }
+.shares[data-watch="2"] .share-ctrl .btn-xs:first-child { display: none; }   /* iki yayında "Büyüt" gerekmez */
+.shares.has-focus[data-watch="2"], .shares.has-focus[data-watch="3"], .shares.has-focus[data-watch="4"] { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+@media (max-width: 760px) {
+  .shares[data-watch="2"], .shares[data-watch="3"], .shares[data-watch="4"] { grid-template-columns: 1fr; }
+}
+.share-stat { font-weight: 500; color: var(--muted); font-size: 12px; margin-left: 4px; }
+.share-self .share-stat { margin-left: 0; font-weight: 500; }
+.share-vol { margin: 0; position: absolute; right: 10px; bottom: 12px; width: 110px; opacity: 0; transition: opacity .15s; }
+.share:hover .share-vol, .share:focus-within .share-vol { opacity: 1; }
+@media (hover: none) { .share-vol { opacity: 1; } }
+
+/* Alttaki "Birden fazla yayın izlemeye başla" şeridi */
+.share-strip { grid-column: 1 / -1; display: flex; gap: 10px; overflow-x: auto; padding-bottom: 2px; }
+.share.is-compact { flex: 0 0 auto; min-width: 200px; }
+.share.is-compact .share-idle { grid-auto-flow: row; gap: 6px; padding: 12px 14px; }
+.share.is-compact .share-idle small { color: var(--muted); font-size: 12px; }
+.share.is-compact .avatar { width: 34px; height: 34px; font-size: 16px; }
+
+/* Mikrofon seviye çubuğu */
+.meter { height: 8px; border-radius: 999px; background: var(--ink); border: 1px solid var(--line-2); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #34D399, #FFC247 75%, #FF5A5F); transition: width .05s linear; }
+.meter i.hot { filter: saturate(1.3); }
