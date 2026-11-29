@@ -145,6 +145,38 @@ function authError(err) {
   return msg || 'Bir şey ters gitti. Tekrar dene.';
 }
 
+/* Bağlantı sorunu teşhisi: config.js'i denetler, sunucuya gerçekten istek atıp neyin yanlış olduğunu söyler */
+function configProblem() {
+  const u = String(SUPABASE_URL || ''), k = String(SUPABASE_ANON_KEY || '');
+  if (!u || !k) return 'config.js içinde SUPABASE_URL veya SUPABASE_ANON_KEY boş.';
+  if (!/^https:\/\//i.test(u)) return `SUPABASE_URL "https://" ile başlamalı. Şu an: ${u}`;
+  if (/\/(rest|auth)\/v1/i.test(u) || /\.supabase\.co\/.+/i.test(u)) return `SUPABASE_URL yalnızca ana adres olmalı (https://xxxx.supabase.co), sonuna bir şey ekleme. Şu an: ${u}`;
+  if (k.length < 20 || /\s/.test(k)) return 'SUPABASE_ANON_KEY eksik ya da bozuk görünüyor (başı sonu kesilmiş olabilir).';
+  try {
+    const role = JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role;
+    if (role === 'service_role') return 'config.js içine service_role anahtarı konmuş. Bunu hemen Supabase\'den yenile ve yerine "anon public" anahtarını koy.';
+  } catch { /* yeni biçimli anahtar olabilir, yoksay */ }
+  return '';
+}
+async function networkHelp() {
+  const bad = configProblem();
+  if (bad) return bad;
+  const host = String(SUPABASE_URL).replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  if (navigator.onLine === false) return 'İnternet bağlantın yok görünüyor.';
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch(`${String(SUPABASE_URL).replace(/\/$/, '')}/auth/v1/health`, { headers: { apikey: SUPABASE_ANON_KEY }, signal: ctl.signal });
+    clearTimeout(t);
+    if (r.status === 401 || r.status === 403) return `${host} açılıyor ama ANON anahtarı reddedildi. config.js içindeki SUPABASE_ANON_KEY yanlış ya da başka projeye ait.`;
+    if (r.status === 404) return `${host} adresinde Supabase projesi bulunamadı. SUPABASE_URL yanlış.`;
+    if (r.status >= 500) return `${host} hata veriyor (${r.status}). Proje duraklatılmış olabilir; Supabase panelinden "Restore project" ile aç.`;
+    return `${host} ve anahtar çalışıyor (${r.status}). Sorun anlık bir bağlantı kesintisi olabilir; sayfayı Ctrl+F5 ile yenileyip tekrar dene.`;
+  } catch (e) {
+    return `Tarayıcı ${host} adresine hiç ulaşamıyor (${e && e.name === 'AbortError' ? 'zaman aşımı' : 'bağlantı reddedildi/çözülemedi'}). Adres yanlış yazılmış olabilir ya da internet sağlayıcın / VPN / reklam engelleyici engelliyor. VPN'i açıp ya da gizli pencerede dene.`;
+  }
+}
+
 $('#tabLogin').onclick = () => setAuthMode('login');
 $('#tabSignup').onclick = () => setAuthMode('signup');
 if ($('#setLevel')) $('#setLevel').addEventListener('input', (e) => { $('#levelVal').textContent = e.target.value; });
@@ -177,7 +209,12 @@ $('#authForm').addEventListener('submit', async (e) => {
       if (error) throw error;
     }
   } catch (err) {
-    authMessage(authError(err));
+    const shown = authError(err);
+    authMessage(shown);
+    if (/ulaşılamadı/.test(shown)) {          // sunucuya ulaşılamadıysa nedenini bul ve yaz
+      authMessage(`${shown}\n\nTeşhis: kontrol ediliyor…`);
+      authMessage(`${shown}\n\nTeşhis: ${await networkHelp()}\nHata: ${(err && err.message) || err}`);
+    }
   } finally {
     btn.disabled = false;
   }

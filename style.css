@@ -87,7 +87,7 @@ svg { width: 1.25em; height: 1.25em; display: block; }
 .field input:focus, .field select:focus, .composer textarea:focus {
   outline: none; border-color: var(--violet); box-shadow: 0 0 0 3px rgba(138, 124, 255, .25);
 }
-.form-msg { margin: 0; font-size: 14px; color: var(--rose); }
+.form-msg { white-space: pre-line; margin: 0; font-size: 14px; color: var(--rose); }
 .form-msg.is-info { color: var(--amber); }
 .hint { margin: 0; font-size: 13px; color: var(--muted); }
 
