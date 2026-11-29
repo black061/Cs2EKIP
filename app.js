@@ -684,7 +684,7 @@ function tuneOpus(sdp) {
   return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:10\r\na=maxptime:20`);
 }
 function tuneVideo(sdp) {
-  const start = 'x-google-start-bitrate=4000;x-google-min-bitrate=1500;x-google-max-bitrate=12000';
+  const start = 'x-google-start-bitrate=4000;x-google-min-bitrate=1500;x-google-max-bitrate=16000';
   const re = /a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/g;
   const pts = [];
   let m;
@@ -823,12 +823,20 @@ async function pollStats() {
         if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
         if (r.type === 'local-candidate') locals.set(r.id, r);
         if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'video') p.vin = { w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond };
+        if (r.type === 'remote-inbound-rtp' && (r.kind || r.mediaType) === 'video') p.vloss = r.fractionLost;
         if (r.type === 'outbound-rtp' && (r.kind || r.mediaType) === 'video' && r.bytesSent > 0) p.vout = { w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond };
       });
       if (pair && pair.currentRoundTripTime != null) {
         p.rtt = Math.round(pair.currentRoundTripTime * 1000);
         const lc = locals.get(pair.localCandidateId);
         p.relay = !!(lc && lc.candidateType === 'relay');
+      }
+      if (screenStream && p.watching && p.vloss != null) {
+        const sc = p.brScale || 1;
+        let ns = sc;
+        if (p.vloss > 0.02 || (p.rtt != null && p.rtt > 250)) { ns = Math.max(0.35, sc * 0.75); p.calm = 0; }
+        else if (p.vloss < 0.005 && (p.calm = (p.calm || 0) + 1) >= 3) { ns = Math.min(1, sc * 1.12); p.calm = 0; }
+        if (Math.abs(ns - sc) > 0.01) { p.brScale = ns; applyVideoParams(p); }
       }
       paintPing(id, p);
     } catch { /* yoksay */ }
@@ -1152,7 +1160,8 @@ async function applyVideoParams(peer) {
   const capH = maxRes();                                   // yönetici tavanı (yoksa 1080)
   const scale = srcH > capH ? srcH / capH : 1;
   // Hedef bitrate ekran boyutuna ve kare hızına göre otomatik; ağ yetmezse tarayıcı kendisi düşürür
-  const kbps = Math.round(Math.min(10000, Math.max(800, ((srcW / scale) * (srcH / scale) * fps * (motion ? 0.055 : 0.09)) / 1000)));
+  const base = ((srcW / scale) * (srcH / scale) * fps * (motion ? 0.085 : 0.12)) / 1000;
+  const kbps = Math.round(Math.min(16000, Math.max(800, base * (peer.brScale || 1))));
   const p = peer.vsender.getParameters();
   if (!p.encodings || !p.encodings.length) p.encodings = [{}];
   const e = p.encodings[0];
@@ -1250,6 +1259,7 @@ function stopShare(notify = true) {
   if (!screenStream) return;
   const st = screenStream;
   screenStream = null;
+  if (selfPreview) selfPreview.srcObject = null;
   st.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   peers.forEach((p) => attachVideo(p));
   if (notify) { pushPresence(); renderShares(); updateDock(); }
@@ -1262,6 +1272,7 @@ function setWatching(id, on) {
   renderShares();
 }
 
+let selfPreview = null;
 function renderShares() {
   const box = $('#shares');
   if (!box) return;
@@ -1298,8 +1309,22 @@ function renderShares() {
     const stop = el('button', 'btn btn-ghost', 'Durdur');
     stop.type = 'button';
     stop.onclick = () => stopShare(true);
-    bar.append(info, stop);
+    const pv = el('button', 'btn btn-ghost', settings.sharePreview === false ? 'Önizlemeyi aç' : 'Önizlemeyi gizle');
+    pv.type = 'button';
+    pv.onclick = () => { settings.sharePreview = settings.sharePreview === false; saveSettings(); renderShares(); };
+    bar.append(info, pv, stop);
     box.append(bar);
+    if (screenStream && settings.sharePreview !== false) {   // kendi yayınımı izle (sessiz, yerel)
+      if (!selfPreview) { selfPreview = document.createElement('video'); selfPreview.autoplay = true; selfPreview.playsInline = true; selfPreview.muted = true; }
+      if (selfPreview.srcObject !== screenStream) selfPreview.srcObject = screenStream;
+      selfPreview.play().catch(() => {});
+      const pc2 = el('figure', 'share');
+      const hide = el('button', 'btn btn-ghost btn-xs', 'Gizle'); hide.type = 'button';
+      hide.onclick = () => { settings.sharePreview = false; saveSettings(); renderShares(); };
+      const ctl = el('div', 'share-ctrl'); ctl.append(hide);
+      pc2.append(selfPreview, ctl, el('figcaption', 'share-cap', 'Senin yayının (önizleme)'));
+      box.append(pc2);
+    }
   }
 
   for (const it of watched) {                        // izlenen yayınlar: aynı anda birden fazla, yan yana
@@ -1313,6 +1338,8 @@ function renderShares() {
     }
     const stream = it.p && it.p.videoStream;
     if (stream && v.srcObject !== stream) v.srcObject = stream;
+    v.disablePictureInPicture = true; v.disableRemotePlayback = true;
+    if (it.p && it.p.pc) for (const r of it.p.pc.getReceivers()) { if (r.track && r.track.kind === 'video') { try { r.jitterBufferTarget = 0; } catch { /* yoksay */ } try { r.playoutDelayHint = 0; } catch { /* yoksay */ } } }
     v.play().catch(() => {});
     const fs = el('button', 'icon-btn'); fs.type = 'button'; fs.title = 'Tam ekran'; fs.setAttribute('aria-label', 'Tam ekran');
     fs.innerHTML = svg('expand');
