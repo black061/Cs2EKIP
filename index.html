@@ -24,7 +24,18 @@
       <div class="brand brand-lg"><span class="logo" data-icon="logo"></span><span>Yankı</span></div>
       <h1 class="auth-title">Sesli odalara hoş geldin.</h1>
 
-      <div class="seg" role="tablist" aria-label="Giriş türü">
+      <form id="guestForm" class="form" hidden novalidate>
+        <p class="hint">Bir davet bağlantısıyla geldin. Kayıt olmadan, sadece bir ad yazarak katılabilirsin. Bu bağlantı tek kullanımlıktır.</p>
+        <label class="field">
+          <span>Adın</span>
+          <input id="guestName" type="text" maxlength="20" autocomplete="nickname" placeholder="Odada böyle görünürsün">
+        </label>
+        <p id="guestMsg" class="form-msg" role="alert" hidden></p>
+        <button id="guestSubmit" class="btn btn-primary btn-block" type="submit">Misafir olarak katıl</button>
+        <button id="guestToLogin" class="btn btn-ghost btn-block" type="button">Hesabım var, giriş yap</button>
+      </form>
+
+      <div class="seg" role="tablist" aria-label="Giriş türü" id="authSeg">
         <button type="button" role="tab" id="tabLogin" aria-selected="true">Giriş yap</button>
         <button type="button" role="tab" id="tabSignup" aria-selected="false">Kayıt ol</button>
       </div>
@@ -96,7 +107,7 @@
               <h2 id="roomTitle"></h2>
               <p id="roomMeta"></p>
             </div>
-            <button id="copyInvite" class="btn btn-ghost"><span data-icon="link"></span>Davet bağlantısı</button>
+            <button id="copyInvite" class="btn btn-ghost"><span data-icon="link"></span>Tek kullanımlık davet</button>
           </header>
 
           <div id="shares" class="shares" hidden></div>

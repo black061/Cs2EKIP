@@ -102,7 +102,10 @@ const peers = new Map();           // tab -> { pc, audio, state, pending, remote
 const earlyIce = new Map();
 const participants = new Map();    // tab -> { name, muted, deafened, joinedAt }
 const volumes = new Map();
-let inviteRoomId = new URLSearchParams(location.search).get('oda');
+const urlParams = new URLSearchParams(location.search);
+let inviteRoomId = urlParams.get('oda');
+const inviteToken = urlParams.get('davet');   // tek kullanımlık misafir daveti
+let pendingRedeem = null;                       // misafir girişi sürerken enterApp bunu bekler
 let screenStream = null;           // kendi ekran paylaşımımız
 const shareEls = new Map();        // katılımcı -> <video>
 const watching = new Set();        // izlediğim yayınların sahipleri (tab)
@@ -225,6 +228,40 @@ $('#logout').onclick = async () => {
   await sb.auth.signOut();
 };
 
+/* ---------- Misafir girişi (davet bağlantısıyla, kayıtsız) ---------- */
+function guestMessage(t) { const m = $('#guestMsg'); m.textContent = t; m.hidden = !t; }
+function showGuestForm(on) {
+  $('#guestForm').hidden = !on;
+  $('#authForm').hidden = on;
+  $('#authSeg').hidden = on;
+}
+$('#guestToLogin').onclick = () => showGuestForm(false);
+$('#guestForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = $('#guestName').value.trim();
+  if (name.length < 2) return guestMessage('Adın en az 2 karakter olmalı.');
+  const btn = $('#guestSubmit');
+  btn.disabled = true; guestMessage('');
+  pendingRedeem = (async () => {
+    try {
+      const { error } = await sb.auth.signInAnonymously({ options: { data: { username: name } } });
+      if (error) {
+        if (/anonymous/i.test(error.message || '')) throw new Error('Misafir girişi kapalı. Yönetici Supabase’de "Allow anonymous sign-ins" ayarını açmalı.');
+        throw error;
+      }
+      const { data: room, error: e2 } = await sb.rpc('redeem_invite', { tok: inviteToken, uname: name });
+      if (e2) throw e2;
+      if (room) inviteRoomId = room;
+      history.replaceState(null, '', location.pathname);
+      return true;
+    } catch (err) {
+      await sb.auth.signOut().catch(() => {});
+      guestMessage((err && err.message) || 'Katılınamadı.');
+      return false;
+    } finally { btn.disabled = false; }
+  })();
+});
+
 let appUserId = null;
 sb.auth.onAuthStateChange((event, session) => {
   // Callback içinde başka Supabase çağrısı beklemiyoruz (kilitlenmeyi önlemek için)
@@ -240,9 +277,16 @@ sb.auth.onAuthStateChange((event, session) => {
 });
 setAuthMode('login');
 $('#auth').hidden = false;
+if (inviteToken) showGuestForm(true);
 
 async function enterApp(user) {
+  if (pendingRedeem) {
+    appUserId = user.id;
+    const ok = await pendingRedeem; pendingRedeem = null;
+    if (!ok) { appUserId = null; return; }
+  }
   appUserId = user.id;
+  me.isGuest = !!user.is_anonymous;
   me.uid = user.id;
   me.name =
     (user.user_metadata && user.user_metadata.username) || (user.email || 'kullanıcı').split('@')[0];
@@ -282,6 +326,7 @@ async function loadProfile(user) {
     authMessage('Hesabın banlandı' + (myProfile.ban_reason ? `: ${myProfile.ban_reason}` : '.'));
     return false;
   }
+  $('#copyInvite').hidden = !!me.isGuest;     // misafir davet oluşturamaz
   const ab = $('#openAdmin');
   if (ab) ab.hidden = !myProfile.is_admin;
   return true;
@@ -475,9 +520,11 @@ function showInvite() {
 }
 $('#copyInvite').onclick = async () => {
   if (!current) return;
-  const url = `${location.origin}${location.pathname}?oda=${current.id}`;
-  try { await navigator.clipboard.writeText(url); toast('Davet bağlantısı kopyalandı.'); }
-  catch { prompt('Davet bağlantısı:', url); }
+  const { data: tok, error } = await sb.rpc('create_invite', { room: current.id });
+  if (error || !tok) return toast(/Could not find|does not exist/i.test((error && error.message) || '') ? 'Davet sistemi kurulu değil: davet.sql dosyasını Supabase’de çalıştır.' : ((error && error.message) || 'Davet oluşturulamadı.'), true);
+  const url = `${location.origin}${location.pathname}?oda=${current.id}&davet=${tok}`;
+  try { await navigator.clipboard.writeText(url); toast('Tek kullanımlık davet kopyalandı. Bir kişi kullanınca geçersiz olur.'); }
+  catch { prompt('Tek kullanımlık davet bağlantısı:', url); }
 };
 
 /* ============================================================
@@ -780,8 +827,10 @@ function createPeer(id, offerer = true) {
     audio.play().catch(() => {});
     watchStream(id, e.streams[0]);
   };
+  pc.oniceconnectionstatechange = () => console.info('[yanki] ICE', id.slice(0, 6), pc.iceConnectionState);
   pc.onconnectionstatechange = () => {
     peer.state = pc.connectionState;
+    console.info('[yanki] bağlantı', id.slice(0, 6), peer.state);
     if (peer.state === 'connected') {
       tuneSenders(pc);
       if (screenStream) applyVideoParams(peer);
@@ -868,7 +917,7 @@ async function startCall(id) {
     offer.sdp = tuneSdp(offer.sdp);
     await peer.pc.setLocalDescription(offer);
     signal(id, 'offer', { sdp: offer.sdp });
-  } catch (err) { console.warn('offer hatası', err); closePeer(id); }
+  } catch (err) { console.warn('[yanki] teklif hatası', err); closePeer(id); }
 }
 
 function bindAnswerer(peer) {
@@ -876,7 +925,7 @@ function bindAnswerer(peer) {
   const audios = ts.filter((t) => t.receiver.track.kind === 'audio');
   const video = ts.find((t) => t.receiver.track.kind === 'video');
   if (audios[1]) { audios[1].direction = 'sendrecv'; peer.sa = audios[1]; }   // [0] = mikrofon
-  if (video) { video.direction = 'sendrecv'; preferLowLatencyCodec(video); peer.vsender = video.sender; }
+  if (video) { video.direction = 'sendrecv'; peer.vsender = video.sender; }
 }
 
 async function flushIce(peer) {
