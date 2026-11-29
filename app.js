@@ -503,6 +503,7 @@ function renderRooms() {
       for (const u of users) {
         const row = el('div', 'room-user');
         row.append(avatarEl(u.name), el('span', '', u.name));
+        if (current && current.id === r.id) bindUserMenu(row, u.tab);
         ul.append(row);
       }
       item.append(ul);
@@ -1233,7 +1234,7 @@ function renderGrid() {
       mb.innerHTML = svg('more');
       mb.onclick = (ev) => { ev.stopPropagation(); openUserMenu(id, null, mb); };
       ring.append(mb);
-      tile.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openUserMenu(id, { x: ev.clientX, y: ev.clientY }); });
+      bindUserMenu(tile, id);
     }
     if (m.whisper) tile.append(el('div', 'tile-whisper', whisperWith === id ? '🔒 seninle özel konuşuyor' : '🔒 özel konuşmada'));
     if (localMuted.has(id)) tile.append(el('div', 'tile-whisper', 'sesi sende kapalı'));
@@ -1545,6 +1546,7 @@ function renderShares() {
     const stat = el('small', 'share-stat'); stat.dataset.vstat = id;
     cap.append(document.createTextNode(`${m.name} · ekran `), stat);
     card.append(v, cap, ctrl, vol);
+    bindUserMenu(card, id);
     if (!stream) card.append(el('div', 'share-wait', 'Yayın bağlanıyor…'));
     box.append(card);
   }
@@ -1564,6 +1566,7 @@ function renderShares() {
     b.onclick = () => setWatching(id, true);
     box2.append(b);
     card.append(box2);
+    bindUserMenu(card, id);
     return card;
   };
   if (watched.length) {
@@ -1736,6 +1739,16 @@ async function clearChatAll() {
   clearChatView(false);
   try { if (chatCh) chatCh.send({ type: 'broadcast', event: 'clear', payload: { by: me.name } }); } catch { /* yoksay */ }
   toast('Sohbet herkes için temizlendi.');
+}
+
+
+/* Herhangi bir öğeye (kart, yan listedeki isim, yayın kartı) aynı kullanıcı sağ tık menüsünü bağlar */
+function bindUserMenu(node, id) {
+  if (!node || !id || id === me.tab) return;
+  node.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    openUserMenu(id, { x: ev.clientX, y: ev.clientY });
+  });
 }
 
 /* ---------- Sağ tık menüsü: kullanıcı işlemleri + sohbet işlemleri ---------- */
