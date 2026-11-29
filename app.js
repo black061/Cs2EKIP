@@ -77,7 +77,8 @@ const MODES = {
 const savedSettings = JSON.parse(localStorage.getItem('yanki-settings') || '{}');
 const settings = Object.assign(
   { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true, level: 90, smartGate: true,
-    jitter: 0, ultra: false, shareRes: '720', shareFps: 30, shareAudio: false },
+    jitter: 0, ultra: false, shareFocus: 'motion', shareAudio: false,
+    micGain: 100, master: 100, streamVol: 100, shareKbps: 128, ptt: false, pttKey: 'KeyV' },
   savedSettings,
 );
 const saveSettings = () => localStorage.setItem('yanki-settings', JSON.stringify(settings));
@@ -566,6 +567,7 @@ const closedGain = () => (lvl() >= 0.6 ? 0 : 0.12);        // kapalıyken kalan 
 function processMic(raw) {
   const ctx = audioCtx();
   const src = ctx.createMediaStreamSource(raw);
+  const pre = ctx.createGain(); pre.gain.value = Number(settings.micGain ?? 100) / 100;
 
   const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.Q.value = 0.8;
   const hp2 = ctx.createBiquadFilter(); hp2.type = 'highpass'; hp2.Q.value = 0.8;
@@ -576,7 +578,7 @@ function processMic(raw) {
   const tune = () => { hp.frequency.value = cutoff(); hp2.frequency.value = cutoff(); lp.frequency.value = hiCut(); };
   tune();
 
-  src.connect(hp); hp.connect(hp2); hp2.connect(lp);
+  src.connect(pre); pre.connect(hp); hp.connect(hp2); hp2.connect(lp);
   lp.connect(meter);
   lp.connect(gate); gate.connect(dest);       // kapı her zaman bağlı; seviye 0 ise hiç kapanmaz
   gate.gain.value = lvl() === 0 ? 1 : 0;
@@ -616,11 +618,12 @@ function processMic(raw) {
   try { out.getAudioTracks()[0].contentHint = 'speech'; } catch { /* yoksay */ }
   out._update = () => {                         // ayar değişince bağlantıyı yenilemeden uygula
     tune();
+    pre.gain.setTargetAtTime(Number(settings.micGain ?? 100) / 100, ctx.currentTime, 0.01);
     if (lvl() === 0) gate.gain.setTargetAtTime(1, ctx.currentTime, 0.01);
   };
   out._cleanup = () => {
     clearInterval(timer);
-    try { src.disconnect(); hp.disconnect(); hp2.disconnect(); lp.disconnect(); gate.disconnect(); } catch { /* yoksay */ }
+    try { src.disconnect(); pre.disconnect(); hp.disconnect(); hp2.disconnect(); lp.disconnect(); gate.disconnect(); } catch { /* yoksay */ }
     raw.getTracks().forEach((t) => t.stop());
   };
   return out;
@@ -643,6 +646,23 @@ function tuneOpus(sdp) {
   // 10 ms'lik küçük paketler = daha düşük gecikme
   return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:10\r\na=maxptime:20`);
 }
+function tuneVideo(sdp) {
+  const start = 'x-google-start-bitrate=2500;x-google-min-bitrate=300;x-google-max-bitrate=10000';
+  const re = /a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/g;
+  const pts = [];
+  let m;
+  while ((m = re.exec(sdp))) pts.push(m[1]);
+  for (const pt of pts) {
+    const fm = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    if (fm.test(sdp)) {
+      if (!/x-google-start-bitrate/.test(sdp.match(fm)[0])) sdp = sdp.replace(fm, (x) => `${x};${start}`);
+    } else {
+      sdp = sdp.replace(new RegExp(`a=rtpmap:${pt} (?:VP8|VP9|H264|AV1)/90000`), (x) => `${x}\r\na=fmtp:${pt} ${start}`);
+    }
+  }
+  return sdp;
+}
+const tuneSdp = (sdp) => tuneVideo(tuneOpus(sdp));
 async function tuneSenders(pc) {
   const br = MODES[settings.mode].bitrate;
   for (const s of pc.getSenders()) {
@@ -661,6 +681,10 @@ async function tuneSenders(pc) {
    ============================================================ */
 // Alıcı ses tamponu (ms). 0 = en düşük gecikme. Ses cızırdıyorsa 30-60 yap.
 const jitterMs = () => Number(settings.jitter || 0);
+// Kişi sesi = kişinin kendi kaydırıcısı x genel seviye. Yayın sesi = yayının kaydırıcısı x yayın seviyesi.
+const streamVolumes = new Map();
+function peerVol(id) { return (volumes.get(id) ?? 1) * (Number(settings.master ?? 100) / 100); }
+function sVol(id) { return (streamVolumes.get(id) ?? 1) * (Number(settings.streamVol ?? 100) / 100); }
 
 const signal = (to, kind, data) =>
   voiceCh && voiceCh.send({ type: 'broadcast', event: 'signal', payload: { from: me.tab, to, kind, data } });
@@ -670,7 +694,7 @@ function createPeer(id) {
   const audio = new Audio();
   audio.autoplay = true;
   audio.muted = deafened;
-  audio.volume = volumes.get(id) ?? 1;
+  audio.volume = peerVol(id);
   if (settings.speakerId && audio.setSinkId) audio.setSinkId(settings.speakerId).catch(() => {});
   $('#audioSink').append(audio);
 
@@ -695,6 +719,7 @@ function createPeer(id) {
       if (!peer.sAudio) {
         peer.sAudio = new Audio();
         peer.sAudio.autoplay = true;
+        peer.sAudio.volume = sVol(id);
         if (settings.speakerId && peer.sAudio.setSinkId) peer.sAudio.setSinkId(settings.speakerId).catch(() => {});
         $('#audioSink').append(peer.sAudio);
       }
@@ -751,6 +776,8 @@ async function pollStats() {
       rep.forEach((r) => {
         if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
         if (r.type === 'local-candidate') locals.set(r.id, r);
+        if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'video') p.vin = { w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond };
+        if (r.type === 'outbound-rtp' && (r.kind || r.mediaType) === 'video' && r.bytesSent > 0) p.vout = { w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond };
       });
       if (pair && pair.currentRoundTripTime != null) {
         p.rtt = Math.round(pair.currentRoundTripTime * 1000);
@@ -760,6 +787,7 @@ async function pollStats() {
       paintPing(id, p);
     } catch { /* yoksay */ }
   }
+  paintShareStats();
 }
 
 function setReceiverDelay(r) {
@@ -783,7 +811,7 @@ async function startCall(id) {
   const peer = createPeer(id);
   try {
     const offer = await peer.pc.createOffer();
-    offer.sdp = tuneOpus(offer.sdp);
+    offer.sdp = tuneSdp(offer.sdp);
     await peer.pc.setLocalDescription(offer);
     signal(id, 'offer', { sdp: offer.sdp });
   } catch (err) { console.warn('offer hatası', err); closePeer(id); }
@@ -800,18 +828,18 @@ async function onSignal({ from, to, kind, data }) {
     if (kind === 'offer') {
       if (peers.has(from)) closePeer(from);
       const peer = createPeer(from);
-      await peer.pc.setRemoteDescription({ type: 'offer', sdp: tuneOpus(data.sdp) });
+      await peer.pc.setRemoteDescription({ type: 'offer', sdp: tuneSdp(data.sdp) });
       for (const c of earlyIce.get(from) || []) peer.pending.push(c);
       earlyIce.delete(from);
       await flushIce(peer);
       const answer = await peer.pc.createAnswer();
-      answer.sdp = tuneOpus(answer.sdp);
+      answer.sdp = tuneSdp(answer.sdp);
       await peer.pc.setLocalDescription(answer);
       signal(from, 'answer', { sdp: answer.sdp });
     } else if (kind === 'answer') {
       const peer = peers.get(from);
       if (!peer) return;
-      await peer.pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(data.sdp) });
+      await peer.pc.setRemoteDescription({ type: 'answer', sdp: tuneSdp(data.sdp) });
       await flushIce(peer);
     } else if (kind === 'ice') {
       const peer = peers.get(from);
@@ -856,6 +884,8 @@ async function joinRoom(room) {
     clearInterval(statsTimer);
     statsTimer = setInterval(pollStats, 2000);
     muted = false; deafened = false; premute = false;
+    pttHeld = false;
+    if (settings.ptt) { muted = true; localStream.getAudioTracks().forEach((t) => (t.enabled = false)); }
     participants.clear();
     watchStream(me.tab, localStream);
 
@@ -992,7 +1022,7 @@ function renderGrid() {
       vol.oninput = () => {
         volumes.set(id, Number(vol.value));
         const p = peers.get(id);
-        if (p) p.audio.volume = Number(vol.value);
+        if (p) p.audio.volume = peerVol(id);
       };
       tile.append(vol);
     }
@@ -1040,17 +1070,10 @@ $('#btnDeafen').onclick = () => {
 };
 
 /* ============================================================
-   Ekran paylaşımı (480p / 720p HD / 1080p)
+   Ekran paylaşımı: otomatik kalite (çözünürlük seçimi yok)
    Hangi ekranın/pencerenin/sekmenin paylaşılacağını tarayıcının kendi
    penceresi sorar (Tüm ekran · Pencere · Sekme).
    ============================================================ */
-const SHARE_RES = { 480: { w: 854, h: 480 }, 720: { w: 1280, h: 720 }, 1080: { w: 1920, h: 1080 } };
-// Hedef bitrate (kbps): [çözünürlük][kare hızı]
-const SHARE_KBPS = {
-  480: { 15: 600, 30: 900, 60: 1400 },
-  720: { 15: 1200, 30: 2500, 60: 4000 },
-  1080: { 15: 2000, 30: 4500, 60: 7000 },
-};
 const shareDlg = $('#shareDlg');
 const canShare = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 if (!canShare) $('#btnShare').hidden = true;
@@ -1066,19 +1089,24 @@ async function applyVideoParams(peer) {
   if (!screenStream || !peer.vsender) return;
   const track = screenStream.getVideoTracks()[0];
   if (!track) return;
-  const res = String(settings.shareRes), fps = Number(settings.shareFps);
-  const q = SHARE_RES[res];
-  const srcH = (track.getSettings && track.getSettings().height) || q.h;
+  const motion = settings.shareFocus !== 'detail';
+  const fps = motion ? 60 : 30;
+  const st = (track.getSettings && track.getSettings()) || {};
+  const srcW = st.width || 1920, srcH = st.height || 1080;
+  const capH = maxRes();                                   // yönetici tavanı (yoksa 1080)
+  const scale = srcH > capH ? srcH / capH : 1;
+  // Hedef bitrate ekran boyutuna ve kare hızına göre otomatik; ağ yetmezse tarayıcı kendisi düşürür
+  const kbps = Math.round(Math.min(10000, Math.max(800, ((srcW / scale) * (srcH / scale) * fps * (motion ? 0.055 : 0.09)) / 1000)));
   const p = peer.vsender.getParameters();
   if (!p.encodings || !p.encodings.length) p.encodings = [{}];
   const e = p.encodings[0];
   e.active = !!peer.watching;
   e.priority = 'high';
   e.networkPriority = 'high';
-  e.maxBitrate = SHARE_KBPS[res][fps] * 1000;
+  e.maxBitrate = kbps * 1000;
   e.maxFramerate = fps;
-  e.scaleResolutionDownBy = Math.max(1, srcH / q.h);
-  p.degradationPreference = fps >= 30 ? 'maintain-framerate' : 'maintain-resolution';
+  e.scaleResolutionDownBy = scale;
+  p.degradationPreference = motion ? 'maintain-framerate' : 'maintain-resolution';
   try { await peer.vsender.setParameters(p); } catch {
     delete p.degradationPreference;
     try { await peer.vsender.setParameters(p); } catch { /* yoksay */ }
@@ -1088,7 +1116,8 @@ async function applyVideoParams(peer) {
     const ap = as.getParameters();
     if (!ap.encodings || !ap.encodings.length) ap.encodings = [{}];
     ap.encodings[0].active = !!peer.watching;
-    ap.encodings[0].maxBitrate = 128000;
+    ap.encodings[0].maxBitrate = Number(settings.shareKbps || 128) * 1000;
+    ap.encodings[0].priority = 'high';
     try { await as.setParameters(ap); } catch { /* yoksay */ }
   }
 }
@@ -1102,17 +1131,24 @@ async function attachVideo(peer) {
 }
 function pushPresence() { if (voiceCh) voiceCh.track(meta()); }
 
-async function startShare(res, fps, withAudio) {
+async function startShare(focus, withAudio) {
   if (!current || !localStream) return;
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
-  if (Number(res) > maxRes()) res = String(maxRes());
-  const q = SHARE_RES[res];
+  const motion = focus !== 'detail';
+  const fps = motion ? 60 : 30;
+  const capH = maxRes();
   let stream;
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: fps, max: fps } },
-      audio: withAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+      video: {
+        width: { ideal: Math.round((capH * 16) / 9) }, height: { ideal: capH },
+        frameRate: { ideal: fps, max: fps },
+      },
+      audio: withAudio
+        ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true }
+        : false,
+      systemAudio: 'include',
     });
   } catch (err) {
     if (err && err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast('Ekran paylaşımı başlatılamadı.', true);
@@ -1123,9 +1159,10 @@ async function startShare(res, fps, withAudio) {
   }
   if (screenStream) stopShare(false);
   screenStream = stream;
-  settings.shareRes = res; settings.shareFps = fps; settings.shareAudio = !!withAudio; saveSettings();
+  settings.shareFocus = motion ? 'motion' : 'detail'; settings.shareAudio = !!withAudio; saveSettings();
   const track = stream.getVideoTracks()[0];
-  try { track.contentHint = fps >= 30 ? 'motion' : 'detail'; } catch { /* yoksay */ }
+  try { track.contentHint = motion ? 'motion' : 'detail'; } catch { /* yoksay */ }
+  try { const at = stream.getAudioTracks()[0]; if (at) at.contentHint = 'music'; } catch { /* yoksay */ }
   track.onended = () => stopShare(true);   // tarayıcının "Paylaşımı durdur" düğmesi
   peers.forEach((p) => attachVideo(p));
   pushPresence();
@@ -1142,7 +1179,7 @@ function stopShare(notify = true) {
 }
 
 function setWatching(id, on) {
-  if (on) { watching.add(id); if (!focusId) focusId = id; }
+  if (on) watching.add(id);
   else { watching.delete(id); if (focusId === id) focusId = null; }
   signal(id, 'watch', { on });
   renderShares();
@@ -1161,38 +1198,36 @@ function renderShares() {
     if (!live.has(id) || !watching.has(id)) { v.srcObject = null; shareEls.delete(id); }
   }
   if (focusId && !(live.has(focusId) && watching.has(focusId))) focusId = null;
-  peers.forEach((p) => { if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); });
+  peers.forEach((p) => {
+    if (!p.sAudio) return;
+    p.sAudio.muted = deafened || !watching.has(p.id);
+    p.sAudio.volume = sVol(p.id);
+  });
 
+  const others = items.filter((i) => !i.self);
+  const watched = others.filter((i) => watching.has(i.id));
+  const idle = others.filter((i) => !watching.has(i.id));
   box.replaceChildren();
   box.classList.toggle('has-focus', !!focusId);
-  for (const it of items) {
+  box.dataset.watch = String(watched.length);
+
+  const mine = items.find((i) => i.self);
+  if (mine) {                                        // kendi yayınımız: bilgi çubuğu
+    const viewers = [...peers.values()].filter((p) => p.watching).length;
+    const bar = el('div', 'share-self');
+    const info = el('span', null, `Ekranını paylaşıyorsun · otomatik kalite · ${settings.shareFocus === 'detail' ? 'netlik' : 'akıcılık'} · ${viewers} izleyici`);
+    const live2 = el('small', 'share-stat'); live2.dataset.selfstat = '1';
+    info.append(document.createElement('br'), live2);
+    const stop = el('button', 'btn btn-ghost', 'Durdur');
+    stop.type = 'button';
+    stop.onclick = () => stopShare(true);
+    bar.append(info, stop);
+    box.append(bar);
+  }
+
+  for (const it of watched) {                        // izlenen yayınlar: aynı anda birden fazla, yan yana
     const { id, m } = it;
-    if (it.self) {                                   // kendi yayınımız: bilgi çubuğu
-      const viewers = [...peers.values()].filter((p) => p.watching).length;
-      const bar = el('div', 'share-self');
-      bar.append(el('span', null, `Ekranını paylaşıyorsun · ${settings.shareRes}p · ${settings.shareFps} fps · ${viewers} izleyici`));
-      const stop = el('button', 'btn btn-ghost', 'Durdur');
-      stop.type = 'button';
-      stop.onclick = () => stopShare(true);
-      bar.append(stop);
-      box.append(bar);
-      continue;
-    }
     const card = el('figure', 'share' + (id === focusId ? ' is-focus' : ''));
-    if (!watching.has(id)) {                         // henüz izlenmiyor: Discord'daki gibi "İzle" kartı
-      card.classList.add('is-idle');
-      const idle = el('div', 'share-idle');
-      idle.append(avatarEl(m.name), el('strong', null, `${m.name} ekran paylaşıyor`));
-      const b = el('button', 'btn btn-primary');
-      b.type = 'button';
-      const ic = el('span'); ic.dataset.icon = 'eye'; ic.innerHTML = svg('eye');
-      b.append(ic, document.createTextNode('Yayını izle'));
-      b.onclick = () => setWatching(id, true);
-      idle.append(b);
-      card.append(idle);
-      box.append(card);
-      continue;
-    }
     let v = shareEls.get(id);
     if (!v) {
       v = document.createElement('video');
@@ -1211,11 +1246,69 @@ function renderShares() {
     stop.onclick = () => setWatching(id, false);
     const ctrl = el('div', 'share-ctrl'); ctrl.append(foc, stop, fs);
     v.ondblclick = fs.onclick;
-    card.append(v, el('figcaption', 'share-cap', `${m.name} · ekran`), ctrl);
+
+    const vol = document.createElement('input');    // bu yayının sesi
+    vol.type = 'range'; vol.min = '0'; vol.max = '1'; vol.step = '0.05';
+    vol.value = String(streamVolumes.get(id) ?? 1);
+    vol.className = 'vol share-vol';
+    vol.title = 'Yayın sesi';
+    vol.setAttribute('aria-label', `${m.name} yayın sesi`);
+    vol.oninput = () => {
+      streamVolumes.set(id, Number(vol.value));
+      const pe = peers.get(id);
+      if (pe && pe.sAudio) pe.sAudio.volume = sVol(id);
+    };
+    const cap = el('figcaption', 'share-cap');
+    const stat = el('small', 'share-stat'); stat.dataset.vstat = id;
+    cap.append(document.createTextNode(`${m.name} · ekran `), stat);
+    card.append(v, cap, ctrl, vol);
     if (!stream) card.append(el('div', 'share-wait', 'Yayın bağlanıyor…'));
     box.append(card);
   }
+
+  const mkIdle = (it, compact) => {                  // henüz izlenmeyen yayın: "İzle" kartı
+    const { id, m } = it;
+    const card = el('figure', 'share is-idle' + (compact ? ' is-compact' : ''));
+    const box2 = el('div', 'share-idle');
+    box2.append(avatarEl(m.name, compact ? 'avatar avatar-sm' : 'avatar'));
+    box2.append(el('strong', null, compact ? m.name : `${m.name} ekran paylaşıyor`));
+    if (compact) box2.append(el('small', null, 'Birden fazla yayın izlemeye başla'));
+    const b = el('button', compact ? 'btn btn-ghost btn-xs' : 'btn btn-primary');
+    b.type = 'button';
+    if (compact) b.title = 'Birden fazla yayın izlemeye başla';
+    if (!compact) { const ic = el('span'); ic.innerHTML = svg('eye'); b.append(ic); }
+    b.append(document.createTextNode(compact ? 'İzle' : 'Yayını izle'));
+    b.onclick = () => setWatching(id, true);
+    box2.append(b);
+    card.append(box2);
+    return card;
+  };
+  if (watched.length) {
+    if (idle.length) {                               // alttaki şerit: ikinci/üçüncü yayını da ekle
+      const strip = el('div', 'share-strip');
+      idle.forEach((it) => strip.append(mkIdle(it, true)));
+      box.append(strip);
+    }
+  } else {
+    idle.forEach((it) => box.append(mkIdle(it, false)));
+  }
   box.hidden = items.length === 0;
+  paintShareStats();
+}
+
+/* İzlenen yayının gerçek çözünürlüğü / kare hızı / ağ gecikmesi (2 sn'de bir güncellenir) */
+function paintShareStats() {
+  document.querySelectorAll('[data-vstat]').forEach((n) => {
+    const p = peers.get(n.dataset.vstat);
+    const v = p && p.vin;
+    n.textContent = v && v.w ? `${v.w}×${v.h} · ${Math.round(v.fps || 0)} fps${p.rtt != null ? ` · ${p.rtt} ms` : ''}` : '';
+  });
+  const me2 = document.querySelector('[data-selfstat]');
+  if (me2) {
+    let best = null;
+    peers.forEach((p) => { if (p.vout && (!best || p.vout.w * p.vout.h > best.w * best.h)) best = p.vout; });
+    me2.textContent = best ? `Gönderilen: ${best.w}×${best.h} · ${Math.round(best.fps || 0)} fps` : '';
+  }
 }
 
 $('#btnShare').onclick = () => {
@@ -1223,18 +1316,13 @@ $('#btnShare').onclick = () => {
   if (!current) return;
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
-  const max = maxRes();
-  document.querySelectorAll('input[name="res"]').forEach((r) => { r.disabled = Number(r.value) > max; });
-  if (Number(settings.shareRes) > max) settings.shareRes = String(max);
-  document.querySelector(`input[name="res"][value="${settings.shareRes}"]`).checked = true;
-  $('#shareFps').value = String(settings.shareFps);
+  document.querySelector(`input[name="focus"][value="${settings.shareFocus === 'detail' ? 'detail' : 'motion'}"]`).checked = true;
   $('#shareAudio').checked = !!settings.shareAudio;
   shareDlg.showModal();
 };
 $('#shareForm').addEventListener('submit', () => {
-  const res = document.querySelector('input[name="res"]:checked').value;
-  const fps = Number($('#shareFps').value);
-  startShare(res, fps, $('#shareAudio').checked);
+  const focus = document.querySelector('input[name="focus"]:checked').value;
+  startShare(focus, $('#shareAudio').checked);
 });
 
 /* ============================================================
@@ -1394,7 +1482,15 @@ $('#openSettings').onclick = async () => {
   $('#setSmart').checked = settings.smartGate !== false;
   $('#setUltra').checked = !!settings.ultra;
   $('#setJitter').value = String(settings.jitter || 0);
+  $('#setMicGain').value = settings.micGain; $('#micGainVal').textContent = settings.micGain;
+  $('#setMaster').value = settings.master; $('#masterVal').textContent = settings.master;
+  $('#setStreamVol').value = settings.streamVol; $('#streamVolVal').textContent = settings.streamVol;
+  $('#setShareKbps').value = String(settings.shareKbps);
+  $('#setPtt').checked = !!settings.ptt;
+  pendingPttKey = settings.pttKey;
+  $('#setPttKey').textContent = `Tuş: ${keyLabel(pendingPttKey)}`;
   settingsDlg.showModal();
+  startMicTest();
 };
 $('#settingsForm').addEventListener('submit', async () => {
   const prev = { mode: settings.mode, micId: settings.micId, speakerId: settings.speakerId, echo: settings.echo, noise: settings.noise, agc: settings.agc, ultra: settings.ultra };
@@ -1408,6 +1504,13 @@ $('#settingsForm').addEventListener('submit', async () => {
   settings.ultra = $('#setUltra').checked;
   settings.jitter = Number($('#setJitter').value);
   settings.level = Number($('#setLevel').value);
+  settings.micGain = Number($('#setMicGain').value);
+  settings.master = Number($('#setMaster').value);
+  settings.streamVol = Number($('#setStreamVol').value);
+  settings.shareKbps = Number($('#setShareKbps').value);
+  const pttWas = settings.ptt;
+  settings.ptt = $('#setPtt').checked;
+  settings.pttKey = pendingPttKey;
   saveSettings();
   if (!current) return;
   const needRejoin = Object.keys(prev).some((k) => prev[k] !== settings[k]);
@@ -1419,8 +1522,88 @@ $('#settingsForm').addEventListener('submit', async () => {
     // Gürültü seviyesi ve gecikme ayarı odadan çıkmadan anında uygulanır
     if (localStream && localStream._update) localStream._update();
     peers.forEach((p) => p.pc.getReceivers().forEach(setReceiverDelay));
+    peers.forEach((p) => { p.audio.volume = peerVol(p.id); applyVideoParams(p); });
+    renderShares();
+    if (settings.ptt !== pttWas) { pttHeld = false; muted = settings.ptt; applyAudioState(); }
     toast('Ayarlar uygulandı.');
   }
+});
+
+/* Ses seviyesi kaydırıcılarının yanındaki yüzde değerleri */
+for (const [inp, out] of [['#setMicGain', '#micGainVal'], ['#setMaster', '#masterVal'], ['#setStreamVol', '#streamVolVal']]) {
+  $(inp).addEventListener('input', (e) => { $(out).textContent = e.target.value; });
+}
+
+/* Mikrofon testi: pencere açıkken canlı seviye çubuğu (kazanç kaydırıcısını da yansıtır) */
+let micTest = null;
+function stopMicTest() {
+  if (!micTest) return;
+  clearInterval(micTest.timer);
+  try { micTest.src.disconnect(); } catch { /* yoksay */ }
+  micTest.stream.getTracks().forEach((t) => t.stop());
+  micTest = null;
+  const bar = $('#micMeter');
+  if (bar) { bar.style.width = '0%'; bar.classList.remove('hot'); }
+}
+async function startMicTest() {
+  stopMicTest();
+  let stream;
+  try {
+    const id = $('#setMic').value;
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: id ? { exact: id } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  } catch { return; }
+  if (!settingsDlg.open) { stream.getTracks().forEach((t) => t.stop()); return; }
+  const ctx = audioCtx();
+  const src = ctx.createMediaStreamSource(stream);
+  const an = ctx.createAnalyser(); an.fftSize = 1024;
+  src.connect(an);
+  const buf = new Float32Array(an.fftSize);
+  const bar = $('#micMeter');
+  const timer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    const gain = Number($('#setMicGain').value) / 100;
+    const db = 20 * Math.log10(Math.max(1e-5, Math.sqrt(sum / buf.length) * gain));
+    const pct = Math.min(1, Math.max(0, (db + 60) / 60));
+    bar.style.width = `${Math.round(pct * 100)}%`;
+    bar.classList.toggle('hot', pct > 0.92);
+  }, 50);
+  micTest = { stream, src, timer };
+}
+$('#setMic').addEventListener('change', startMicTest);
+settingsDlg.addEventListener('close', stopMicTest);
+
+/* Bas-konuş: tuşa basılıyken mikrofon açık, bırakınca kapanır */
+let pttHeld = false;
+let pendingPttKey = settings.pttKey;
+let capturingKey = false;
+const keyLabel = (code) => String(code || '').replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ').replace('Backquote', '`') || '?';
+$('#setPttKey').onclick = () => {
+  capturingKey = true;
+  $('#setPttKey').textContent = 'Bir tuşa bas… (Esc: iptal)';
+};
+const isTyping = (t) => !!(t && t.closest && t.closest('input:not([type=range]), textarea, select, [contenteditable]'));
+document.addEventListener('keydown', (e) => {
+  if (capturingKey) {
+    e.preventDefault(); e.stopPropagation();
+    capturingKey = false;
+    if (e.code !== 'Escape') pendingPttKey = e.code;
+    $('#setPttKey').textContent = `Tuş: ${keyLabel(pendingPttKey)}`;
+    return;
+  }
+  if (!settings.ptt || !current || e.repeat || e.code !== settings.pttKey || isTyping(e.target) || settingsDlg.open) return;
+  if (deafened) return;
+  pttHeld = true; muted = false; applyAudioState();
+}, true);
+document.addEventListener('keyup', (e) => {
+  if (!settings.ptt || !current || e.code !== settings.pttKey || !pttHeld) return;
+  pttHeld = false; muted = true; applyAudioState();
+}, true);
+window.addEventListener('blur', () => {
+  if (settings.ptt && current && pttHeld) { pttHeld = false; muted = true; applyAudioState(); }
 });
 
 window.addEventListener('beforeunload', () => {

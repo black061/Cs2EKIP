@@ -424,3 +424,29 @@ a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; c
 .tile-ping[data-q="good"] { color: #5EE6C8; }
 .tile-ping[data-q="mid"] { color: var(--amber); }
 .tile-ping[data-q="bad"] { color: var(--rose); }
+
+/* ===== Çoklu yayın izleme (aynı anda 2+ ekran) ===== */
+.shares[data-watch="2"], .shares[data-watch="3"], .shares[data-watch="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.shares[data-watch="2"] .share video, .shares[data-watch="3"] .share video, .shares[data-watch="4"] .share video { max-height: 44vh; }
+.shares[data-watch="2"] .share-ctrl .btn-xs:first-child { display: none; }   /* iki yayında "Büyüt" gerekmez */
+.shares.has-focus[data-watch="2"], .shares.has-focus[data-watch="3"], .shares.has-focus[data-watch="4"] { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+@media (max-width: 760px) {
+  .shares[data-watch="2"], .shares[data-watch="3"], .shares[data-watch="4"] { grid-template-columns: 1fr; }
+}
+.share-stat { font-weight: 500; color: var(--muted); font-size: 12px; margin-left: 4px; }
+.share-self .share-stat { margin-left: 0; font-weight: 500; }
+.share-vol { margin: 0; position: absolute; right: 10px; bottom: 12px; width: 110px; opacity: 0; transition: opacity .15s; }
+.share:hover .share-vol, .share:focus-within .share-vol { opacity: 1; }
+@media (hover: none) { .share-vol { opacity: 1; } }
+
+/* Alttaki "Birden fazla yayın izlemeye başla" şeridi */
+.share-strip { grid-column: 1 / -1; display: flex; gap: 10px; overflow-x: auto; padding-bottom: 2px; }
+.share.is-compact { flex: 0 0 auto; min-width: 200px; }
+.share.is-compact .share-idle { grid-auto-flow: row; gap: 6px; padding: 12px 14px; }
+.share.is-compact .share-idle small { color: var(--muted); font-size: 12px; }
+.share.is-compact .avatar { width: 34px; height: 34px; font-size: 16px; }
+
+/* Mikrofon seviye çubuğu */
+.meter { height: 8px; border-radius: 999px; background: var(--ink); border: 1px solid var(--line-2); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #34D399, #FFC247 75%, #FF5A5F); transition: width .05s linear; }
+.meter i.hot { filter: saturate(1.3); }

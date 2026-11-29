@@ -2,10 +2,18 @@
 -- Yankı · Roller, yetkiler, ban/atma, şifreli admin paneli
 -- Supabase > SQL Editor'de BİR KEZ çalıştır (tekrar çalıştırmak güvenli).
 --
--- ÇALIŞTIRMADAN ÖNCE: aşağıda  DEGISTIR-BENI-123  yazan yeri kendi
--- admin panel şifrenle değiştir (en az 8 karakter).
--- Çalıştırdıktan sonra kendini admin yap:
---   update public.profiles set is_admin = true where email = 'senin@postan.com';
+-- Bu dosyada şifre YOK; GitHub'a güvenle yüklenebilir.
+-- Çalıştırdıktan sonra, SQL Editor'de AYRI bir sorgu olarak (dosyaya yazma, GitHub'a koyma):
+--
+--   1) Admin panel şifreni belirle (en az 8 karakter):
+--      insert into public.admin_secret (id, hash)
+--      values (1, extensions.crypt('BURAYA-KENDI-SIFREN', extensions.gen_salt('bf')))
+--      on conflict (id) do update set hash = excluded.hash;
+--
+--   2) Kendini admin yap:
+--      update public.profiles set is_admin = true where email = 'senin@postan.com';
+--
+-- Şifre belirlenmediyse panel kimseye açılmaz.
 -- ============================================================
 
 create extension if not exists pgcrypto with schema extensions;
@@ -94,9 +102,7 @@ create table if not exists public.admin_secret (
   hash text not null
 );
 alter table public.admin_secret enable row level security;   -- politika yok = kimse doğrudan okuyamaz
-insert into public.admin_secret (id, hash)
-values (1, extensions.crypt('DEGISTIR-BENI-123', extensions.gen_salt('bf')))
-on conflict (id) do nothing;
+-- (Şifre burada belirlenmez; dosyanın başındaki talimata bak.)
 
 create table if not exists public.admin_unlocks (
   uid uuid primary key references auth.users(id) on delete cascade,

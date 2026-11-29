@@ -85,7 +85,7 @@ $('#lockForm').addEventListener('submit', async (e) => {
   if (btn) btn.disabled = false;
   $('#aSecret').value = '';
   if (error) return msgBox('#lockMsg', 'Doğrulanamadı: ' + errMsg(error));
-  if (!data) return msgBox('#lockMsg', 'Admin şifresi yanlış.');
+  if (!data) return msgBox('#lockMsg', 'Admin şifresi yanlış. (Şifreyi hiç belirlemediysen admin.sql başındaki talimatı uygula.)');
   openPanel();
 });
 async function logout() {
