@@ -77,7 +77,7 @@ const MODES = {
 const savedSettings = JSON.parse(localStorage.getItem('yanki-settings') || '{}');
 const settings = Object.assign(
   { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true, level: 90, smartGate: true,
-    jitter: 0, ultra: false, shareFocus: 'motion', shareSurface: 'window', shareAudio: false,
+    jitter: 0, ultra: false, shareFocus: 'motion', shareSurface: 'monitor', shareAudio: false,
     micGain: 100, master: 100, streamVol: 100, shareKbps: 128, ptt: false, pttKey: 'KeyV' },
   savedSettings,
 );
@@ -684,7 +684,7 @@ function tuneOpus(sdp) {
   return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:10\r\na=maxptime:20`);
 }
 function tuneVideo(sdp) {
-  const start = 'x-google-start-bitrate=2500;x-google-min-bitrate=300;x-google-max-bitrate=10000';
+  const start = 'x-google-start-bitrate=4000;x-google-min-bitrate=1500;x-google-max-bitrate=12000';
   const re = /a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/g;
   const pts = [];
   let m;
@@ -746,7 +746,9 @@ function createPeer(id, offerer = true) {
   peer.vsender = null;
   if (offerer) {
     peer.sa = pc.addTransceiver('audio', { direction: 'sendrecv' });
-    peer.vsender = pc.addTransceiver('video', { direction: 'sendrecv' }).sender;
+    const vt = pc.addTransceiver('video', { direction: 'sendrecv' });
+    preferLowLatencyCodec(vt);
+    peer.vsender = vt.sender;
   }
   peer.videoStream = null;
 
@@ -866,7 +868,7 @@ function bindAnswerer(peer) {
   const audios = ts.filter((t) => t.receiver.track.kind === 'audio');
   const video = ts.find((t) => t.receiver.track.kind === 'video');
   if (audios[1]) { audios[1].direction = 'sendrecv'; peer.sa = audios[1]; }   // [0] = mikrofon
-  if (video) { video.direction = 'sendrecv'; peer.vsender = video.sender; }
+  if (video) { video.direction = 'sendrecv'; preferLowLatencyCodec(video); peer.vsender = video.sender; }
 }
 
 async function flushIce(peer) {
@@ -1183,9 +1185,18 @@ async function attachVideo(peer) {
   if (peer.sa) { try { await peer.sa.sender.replaceTrack(at); } catch { /* yoksay */ } }
   if (track) applyVideoParams(peer);
 }
+function preferLowLatencyCodec(tr) {
+  try {
+    const caps = RTCRtpSender.getCapabilities('video');
+    if (!caps || !tr.setCodecPreferences) return;
+    const rank = (c) => ({ 'video/H264': 0, 'video/VP8': 1, 'video/VP9': 2, 'video/AV1': 3 }[c.mimeType] ?? 9);
+    const codecs = caps.codecs.filter((c) => rank(c) < 9).sort((a, b) => rank(a) - rank(b));
+    if (codecs.length) tr.setCodecPreferences([...codecs, ...caps.codecs.filter((c) => rank(c) === 9)]);
+  } catch { /* yoksay */ }
+}
 function pushPresence() { if (voiceCh) voiceCh.track(meta()); }
 
-async function startShare(focus, withAudio, surface = 'window') {
+async function startShare(focus, withAudio, surface = 'monitor') {
   if (!current || !localStream) return;
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
@@ -1193,24 +1204,33 @@ async function startShare(focus, withAudio, surface = 'window') {
   const fps = motion ? 60 : 30;
   const capH = maxRes();
   let stream;
-  try {
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        width: { ideal: Math.round((capH * 16) / 9) }, height: { ideal: capH },
-        frameRate: { ideal: fps, max: fps },
-        displaySurface: surface,          // tarayıcının paylaşma penceresi bu sekmede açılır (oyun için "Pencere")
-      },
-      audio: withAudio
-        ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true }
-        : false,
-      systemAudio: 'include',
-      surfaceSwitching: 'include',
-      monitorTypeSurfaces: 'include',
-    });
-  } catch (err) {
-    if (err && err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast('Ekran paylaşımı başlatılamadı.', true);
-    return;
+  const vid = {
+    width: { ideal: Math.round((capH * 16) / 9) }, height: { ideal: capH },
+    frameRate: { ideal: fps, max: fps },
+    cursor: 'always',                 // imleç görüntünün içinde gider (hareket akıcı görünür)
+  };
+  const aud = withAudio
+    ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true }
+    : false;
+  const attempts = [
+    // Seçilen yüzey ipucu olarak verilir; "Tüm ekran" için sekme zorlaması olmaz
+    { video: { ...vid, displaySurface: surface }, audio: aud, selfBrowserSurface: 'exclude', surfaceSwitching: 'include', monitorTypeSurfaces: 'include', systemAudio: 'include' },
+    { video: vid, audio: aud },
+    { video: true, audio: aud },
+  ];
+  let lastErr;
+  for (const opts of attempts) {
+    try { stream = await navigator.mediaDevices.getDisplayMedia(opts); break; }
+    catch (err) {
+      lastErr = err;
+      if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) return;   // kullanıcı vazgeçti
+    }
   }
+  if (!stream) { toast('Ekran paylaşımı başlatılamadı.', true); console.warn(lastErr); return; }
+  try {
+    const got = stream.getVideoTracks()[0].getSettings().displaySurface;
+    if (surface === 'monitor' && got && got !== 'monitor') toast('Tüm ekran yerine "' + (got === 'browser' ? 'sekme' : 'pencere') + '" seçtin. Tüm ekran için pencerede üstteki "Tüm ekran" sekmesinden ekranı seç.');
+  } catch { /* yoksay */ }
   if (withAudio && !stream.getAudioTracks().length) {
     toast('Ses paylaşılamadı. Pencere seçerken "Sistem sesini / sekme sesini paylaş" kutusunu işaretle (Chrome, Edge).');
   }
@@ -1375,7 +1395,7 @@ $('#btnShare').onclick = () => {
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
   document.querySelector(`input[name="focus"][value="${settings.shareFocus === 'detail' ? 'detail' : 'motion'}"]`).checked = true;
   $('#shareAudio').checked = !!settings.shareAudio;
-  const sf = document.querySelector(`input[name="surface"][value="${settings.shareSurface || 'window'}"]`);
+  const sf = document.querySelector(`input[name="surface"][value="${settings.shareSurface || 'monitor'}"]`);
   if (sf) sf.checked = true;
   shareDlg.showModal();
 };
