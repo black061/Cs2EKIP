@@ -1,5 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, ICE_SERVERS } from './config.js';
+import * as CONFIG from './config.js';
+const { SUPABASE_URL, SUPABASE_ANON_KEY } = CONFIG;
+const ICE_SERVERS = CONFIG.ICE_SERVERS;   // config.js'te yoksa sayfa boş kalmasın
 
 /* ============================================================
    Yaklaşım
