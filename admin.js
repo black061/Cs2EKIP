@@ -13,6 +13,7 @@ const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSessio
 const PERMS = [
   ['share', 'Ekran paylaşabilir'],
   ['kick', 'Üyeleri odadan atabilir'],
+  ['move', 'Üyeleri odalar arasında taşıyabilir'],
   ['mute', 'Üyeleri susturabilir'],
   ['ban', 'Üyeleri banlayabilir'],
   ['delete_messages', 'Mesaj silebilir'],

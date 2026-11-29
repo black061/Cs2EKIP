@@ -391,6 +391,12 @@ async function onModAction(a) {
     toast('Bir yetkili seni susturdu.', true);
   } else if (a.action === 'unmute') {
     toast('Susturman kaldırıldı. Mikrofonu açabilirsin.');
+  } else if (a.action === 'move') {
+    const dest = rooms.find((r) => r.id === a.room_id);
+    if (dest && !(current && current.id === dest.id)) {
+      toast(`Bir yetkili seni “${dest.name}” odasına taşıdı.`);
+      await joinRoom(dest);
+    }
   } else if (a.action === 'ban') {
     await leaveRoom();
     await sb.auth.signOut();
@@ -452,7 +458,7 @@ function startLobby() {
       const m = metas[metas.length - 1];
       if (!m || !m.roomId) continue;
       if (!map.has(m.roomId)) map.set(m.roomId, []);
-      map.get(m.roomId).push({ tab: m.tab, name: m.name });
+      map.get(m.roomId).push({ tab: m.tab, name: m.name, uid: m.uid });
     }
     lobbyUsers = map;
     renderRooms();
@@ -462,7 +468,7 @@ function startLobby() {
   });
 }
 const trackLobby = () =>
-  lobbyCh && lobbyCh.track({ tab: me.tab, name: me.name, roomId: current ? current.id : null });
+  lobbyCh && lobbyCh.track({ tab: me.tab, name: me.name, uid: me.uid, roomId: current ? current.id : null });
 
 function renderRooms() {
   const list = $('#roomList');
@@ -474,6 +480,7 @@ function renderRooms() {
   for (const r of rooms) {
     const users = lobbyUsers.get(r.id) || [];
     const item = el('div', 'room-item' + (current && current.id === r.id ? ' is-active' : ''));
+    item.dataset.roomId = r.id;
 
     const btn = el('button', 'room-btn');
     btn.type = 'button';
@@ -503,7 +510,8 @@ function renderRooms() {
       for (const u of users) {
         const row = el('div', 'room-user');
         row.append(avatarEl(u.name), el('span', '', u.name));
-        if (current && current.id === r.id) bindUserMenu(row, u.tab);
+        bindUserMenu(row, u.tab, r);
+        bindUserDrag(row, () => ({ tab: u.tab, uid: u.uid, name: u.name, roomId: r.id }));
         ul.append(row);
       }
       item.append(ul);
@@ -1234,8 +1242,9 @@ function renderGrid() {
       mb.innerHTML = svg('more');
       mb.onclick = (ev) => { ev.stopPropagation(); openUserMenu(id, null, mb); };
       ring.append(mb);
-      bindUserMenu(tile, id);
     }
+    bindUserMenu(tile, id);
+    bindUserDrag(tile, () => ({ tab: id, uid: m.uid, name: m.name, roomId: current && current.id }));
     if (m.whisper) tile.append(el('div', 'tile-whisper', whisperWith === id ? '🔒 seninle özel konuşuyor' : '🔒 özel konuşmada'));
     if (localMuted.has(id)) tile.append(el('div', 'tile-whisper', 'sesi sende kapalı'));
 
@@ -1633,10 +1642,10 @@ document.addEventListener('click', closeMenu);
 document.addEventListener('contextmenu', closeMenu);
 window.addEventListener('resize', closeMenu);
 
-async function modAction(target, act, reason) {
-  const { error } = await sb.rpc('mod_action', { target, act, room: current ? current.id : null, reason: reason || null });
+async function modAction(target, act, reason, roomOverride) {
+  const { error } = await sb.rpc('mod_action', { target, act, room: roomOverride || (current ? current.id : null), reason: reason || null });
   if (error) return toast(error.message || 'İşlem yapılamadı.', true);
-  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.' }[act] || 'Tamam.');
+  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.', move: 'Üye taşındı.' }[act] || 'Tamam.');
 }
 const nameOf = (id) => { const m = participants.get(id); return (m && m.name) || 'Biri'; };
 function whisperName(id) { return nameOf(id); }
@@ -1742,12 +1751,152 @@ async function clearChatAll() {
 }
 
 
-/* Herhangi bir öğeye (kart, yan listedeki isim, yayın kartı) aynı kullanıcı sağ tık menüsünü bağlar */
-function bindUserMenu(node, id) {
-  if (!node || !id || id === me.tab) return;
+
+/* ============================================================
+   Sürükle-bırak: kullanıcıyı basılı tutup başka odaya taşı (Discord gibi)
+   Fare: basılı tutup sürükle · Dokunmatik: yarım saniye basılı tut, sonra sürükle
+   ============================================================ */
+let dragState = null, suppressCtx = 0;
+
+function dropUser(info, room) {
+  if (!info || !room) return;
+  if (info.tab === me.tab) {                              // kendini taşı = o odaya katıl
+    if (current && current.id === room.id) return;
+    return joinRoom(room);
+  }
+  if (info.roomId === room.id) return;
+  if (!can('move')) return toast('Kullanıcıları taşıma yetkin yok.', true);
+  if (!info.uid) return toast('Bu kullanıcı taşınamıyor (eski sürüm). Sayfayı yenilemesini iste.', true);
+  const n = (lobbyUsers.get(room.id) || []).length;
+  if (n >= room.max_users) return toast(`“${room.name}” odası dolu.`, true);
+  modAction(info.uid, 'move', null, room.id);
+}
+
+function bindUserDrag(node, getInfo) {
+  if (!node) return;
+  node.classList.add('is-draggable');
+  node.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (ev.target.closest && ev.target.closest('input,button,a')) return;
+    const info = getInfo();
+    if (!info) return;
+    const touch = ev.pointerType !== 'mouse';
+    const st = { info, x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, active: false, ghost: null, over: null, timer: null, touch };
+    dragState = st;
+    if (touch) st.timer = setTimeout(() => { if (dragState === st) beginDrag(st); }, 450);
+  });
+}
+
+function beginDrag(st) {
+  clearTimeout(st.timer);
+  st.active = true;
+  suppressCtx = Date.now() + 800;
+  st.ghost = el('div', 'drag-ghost', st.info.name);
+  document.body.append(st.ghost);
+  document.body.classList.add('is-dragging');
+  closeMenu();
+  moveGhost(st);
+}
+function moveGhost(st) {
+  if (!st.ghost) return;
+  st.ghost.style.left = st.x + 14 + 'px';
+  st.ghost.style.top = st.y + 14 + 'px';
+  const item = document.elementFromPoint(st.x, st.y);
+  const target = item && item.closest ? item.closest('.room-item') : null;
+  const room = target ? rooms.find((r) => r.id === target.dataset.roomId) : null;
+  const ok = room && !(st.info.roomId === room.id);
+  if (st.over && st.over !== target) st.over.classList.remove('drop-target');
+  st.over = ok ? target : null;
+  if (st.over) st.over.classList.add('drop-target');
+  st.ghost.textContent = ok ? `${st.info.name} → ${room.name}` : st.info.name;
+}
+function endDrag(drop) {
+  const st = dragState;
+  dragState = null;
+  if (!st) return;
+  clearTimeout(st.timer);
+  if (st.over) st.over.classList.remove('drop-target');
+  if (st.ghost) st.ghost.remove();
+  document.body.classList.remove('is-dragging');
+  if (st.active) {
+    suppressCtx = Date.now() + 400;
+    if (drop && st.over) dropUser(st.info, rooms.find((r) => r.id === st.over.dataset.roomId));
+  }
+}
+document.addEventListener('pointermove', (ev) => {
+  const st = dragState;
+  if (!st) return;
+  st.x = ev.clientX; st.y = ev.clientY;
+  if (!st.active) {
+    const d = Math.hypot(st.x - st.sx, st.y - st.sy);
+    if (!st.touch && d > 6) beginDrag(st);
+    else if (st.touch && d > 12) { clearTimeout(st.timer); dragState = null; }   // kaydırma: sürükleme değil
+    return;
+  }
+  moveGhost(st);
+});
+document.addEventListener('pointerup', () => endDrag(true));
+document.addEventListener('pointercancel', () => endDrag(false));
+document.addEventListener('touchmove', (ev) => { if (dragState && dragState.active) ev.preventDefault(); }, { passive: false });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') endDrag(false); });
+
+/* Ortak menü yerleştirme */
+function placeMenu(menu, pt) {
+  document.body.append(menu);
+  const x = Math.max(8, Math.min(pt.x, window.innerWidth - menu.offsetWidth - 8));
+  const y = Math.max(8, Math.min(pt.y, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = x + 'px';
+  menu.style.top = y + 'px';
+}
+function newMenu(title) {
+  closeMenu();
+  const menu = el('div', 'menu');
+  menu.id = 'memberMenu';
+  menu.setAttribute('role', 'menu');
+  menu.append(el('div', 'menu-title', title));
+  const add = (label, fn, danger) => {
+    const b = el('button', 'menu-item' + (danger ? ' is-danger' : ''), label);
+    b.type = 'button'; b.setAttribute('role', 'menuitem');
+    b.onclick = (e) => { e.stopPropagation(); closeMenu(); fn(); };
+    menu.append(b);
+  };
+  return { menu, add };
+}
+
+/* Kendi adına sağ tık: mikrofon / sağır / ekran paylaşımı */
+function openSelfMenu(pt) {
+  const { menu, add } = newMenu(`${me.name} (sen)`);
+  if (current) {
+    add(muted ? 'Mikrofonu aç' : 'Mikrofonu kapat', () => $('#btnMute').click());
+    add(deafened ? 'Sesi aç (sağırlaştırmayı kaldır)' : 'Sesi kapat (sağırlaştır)', () => $('#btnDeafen').click());
+    add(screenStream ? 'Ekran paylaşımını durdur' : 'Ekran paylaş', () => { pendingShareTo = null; $('#btnShare').onclick(); });
+  } else {
+    menu.append(el('div', 'menu-title', 'Bir odaya katılınca işlemler burada görünür'));
+  }
+  placeMenu(menu, pt);
+}
+
+/* Başka bir odadaki kişi: odaya katıl */
+function openLobbyUserMenu(u, room, pt) {
+  const { menu, add } = newMenu(u.name);
+  add(`“${room.name}” odasına katıl`, () => joinRoom(room));
+  menu.append(el('div', 'menu-title', 'Sustur, ses seviyesi, özel arama ve özel ekran için aynı odada olmanız gerekir'));
+  placeMenu(menu, pt);
+}
+
+/* Herhangi bir öğeye (kart, yan listedeki isim, yayın kartı) kullanıcı sağ tık menüsünü bağlar */
+function bindUserMenu(node, id, room) {
+  if (!node || !id) return;
   node.addEventListener('contextmenu', (ev) => {
     ev.preventDefault(); ev.stopPropagation();
-    openUserMenu(id, { x: ev.clientX, y: ev.clientY });
+    if (Date.now() < suppressCtx) return;
+    const pt = { x: ev.clientX, y: ev.clientY };
+    if (id === me.tab) return openSelfMenu(pt);
+    if (room && !(current && current.id === room.id)) {
+      const u = (lobbyUsers.get(room.id) || []).find((x) => x.tab === id) || { name: 'Kullanıcı' };
+      return openLobbyUserMenu(u, room, pt);
+    }
+    openUserMenu(id, pt);
   });
 }
 
@@ -1789,6 +1938,7 @@ function openUserMenu(id, pt, btn, chat = false) {
       sep();
       if (can('mute')) add('Mikrofonunu kapat (herkes için sustur)', () => modAction(m.uid, 'mute'));
       if (can('mute')) add('Mikrofon susturmasını kaldır', () => modAction(m.uid, 'unmute'));
+      if (can('move')) for (const rm of rooms) if (!current || rm.id !== current.id) add(`Taşı → ${rm.name}`, () => dropUser({ tab: id, uid: m.uid, name: m.name, roomId: current && current.id }, rm));
       if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
       if (can('ban')) add('Banla…', () => {
         const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
