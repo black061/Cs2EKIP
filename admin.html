@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Yankı · Yönetim</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#140F2B">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body class="admin-body">
+  <div class="bg" aria-hidden="true"></div>
+
+  <!-- Kapı: 1) hesap girişi  2) admin şifresi -->
+  <main id="gate" class="gate">
+    <div class="gate-card">
+      <div class="brand"><span class="logo" data-icon="logo"></span><span>Yankı · Yönetim</span></div>
+
+      <form id="loginForm" class="form" novalidate hidden>
+        <h1>Giriş yap</h1>
+        <label class="field"><span>E-posta</span><input id="aEmail" type="email" autocomplete="email" required></label>
+        <label class="field"><span>Hesap şifresi</span><input id="aPass" type="password" autocomplete="current-password" required></label>
+        <p class="form-msg" id="loginMsg" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">Devam</button>
+      </form>
+
+      <form id="lockForm" class="form" novalidate hidden>
+        <h1>Admin şifresi</h1>
+        <p class="hint">Yönetim paneli ek bir şifreyle korunuyor. Şifre sunucuda doğrulanır.</p>
+        <label class="field"><span>Admin şifresi</span><input id="aSecret" type="password" autocomplete="off" required></label>
+        <p class="form-msg" id="lockMsg" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">Paneli aç</button>
+        <button class="btn btn-ghost btn-block" type="button" id="lockLogout">Çıkış yap</button>
+      </form>
+
+      <div id="denied" class="form" hidden>
+        <h1>Yetkin yok</h1>
+        <p class="hint">Bu hesap admin değil. Supabase SQL Editor'de kendini admin yapabilirsin:<br><code>update public.profiles set is_admin = true where email = '...';</code></p>
+        <a class="btn btn-ghost btn-block" href="index.html">Siteye dön</a>
+        <button class="btn btn-ghost btn-block" type="button" id="deniedLogout">Çıkış yap</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Panel -->
+  <div id="panel" class="panel" hidden>
+    <header class="panel-head">
+      <div class="brand"><span class="logo" data-icon="logo"></span><span>Yönetim</span></div>
+      <nav class="tabs" id="tabs" role="tablist">
+        <button role="tab" data-tab="members" aria-selected="true">Üyeler</button>
+        <button role="tab" data-tab="roles" aria-selected="false">Roller</button>
+        <button role="tab" data-tab="rooms" aria-selected="false">Odalar</button>
+        <button role="tab" data-tab="messages" aria-selected="false">Mesajlar</button>
+        <button role="tab" data-tab="live" aria-selected="false">Canlı</button>
+        <button role="tab" data-tab="settings" aria-selected="false">Site ayarları</button>
+      </nav>
+      <div class="panel-actions">
+        <a class="btn btn-ghost" href="index.html">Siteye dön</a>
+        <button class="btn btn-ghost" id="relock">Kilitle</button>
+      </div>
+    </header>
+    <main id="view" class="view"></main>
+  </div>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

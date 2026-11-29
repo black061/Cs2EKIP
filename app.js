@@ -36,6 +36,9 @@ const ICONS = {
   trash: '<path d="M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13"/>',
   screen: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20M12 13V8M9.5 10.5L12 8l2.5 2.5"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
 };
 const svg = (n) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -71,9 +74,11 @@ const MODES = {
   normal: { bitrate: 128000, stereo: false },
   studio: { bitrate: 256000, stereo: true },
 };
+const savedSettings = JSON.parse(localStorage.getItem('yanki-settings') || '{}');
 const settings = Object.assign(
-  { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true, level: 100, shareRes: '720', shareFps: 30 },
-  JSON.parse(localStorage.getItem('yanki-settings') || '{}'),
+  { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true, level: 90, smartGate: true,
+    jitter: 0, ultra: false, shareRes: '720', shareFps: 30, shareAudio: false },
+  savedSettings,
 );
 const saveSettings = () => localStorage.setItem('yanki-settings', JSON.stringify(settings));
 
@@ -81,8 +86,8 @@ const saveSettings = () => localStorage.setItem('yanki-settings', JSON.stringify
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
-if (!sessionStorage.getItem('yanki-tab')) sessionStorage.setItem('yanki-tab', crypto.randomUUID());
-const me = { tab: sessionStorage.getItem('yanki-tab'), uid: null, name: '' };
+// Her açılışa ayrı kimlik: aynı hesapla 3-4 tarayıcı/sekme açılsa da her biri ayrı katılımcı olur
+const me = { tab: crypto.randomUUID(), uid: null, name: '' };
 
 let rooms = [];
 let lobbyUsers = new Map();        // roomId -> [{ tab, name }]
@@ -99,6 +104,13 @@ const volumes = new Map();
 let inviteRoomId = new URLSearchParams(location.search).get('oda');
 let screenStream = null;           // kendi ekran paylaşımımız
 const shareEls = new Map();        // katılımcı -> <video>
+const watching = new Set();        // izlediğim yayınların sahipleri (tab)
+let focusId = null;                // büyütülen yayın
+let myProfile = null;              // { is_admin, banned, roles: {name,color,perms,position} }
+let myPerms = new Set(['share']);
+let siteSettings = {};
+let actionsCh = null, siteCh = null;
+const can = (p) => !!(myProfile && (myProfile.is_admin || myPerms.has(p)));
 
 /* ============================================================
    Giriş / kayıt
@@ -202,16 +214,86 @@ async function enterApp(user) {
   $('#meAvatar').replaceWith(Object.assign(avatarEl(me.name, 'avatar avatar-sm'), { id: 'meAvatar' }));
 
   try { await sb.realtime.setAuth(); } catch { /* yoksay */ }
+  if (!(await loadProfile(user))) return;
+  await loadSiteSettings();
+  startModFeeds();
   await loadRooms();
   startRoomsFeed();
   startLobby();
   showInvite();
 }
 
+/* ---------- Profil, rol ve site ayarları ---------- */
+async function loadProfile(user) {
+  const { data, error } = await sb
+    .from('profiles')
+    .select('is_admin, banned, ban_reason, roles(name, color, perms, position)')
+    .eq('id', user.id)
+    .maybeSingle();
+  if (error || !data) {
+    // admin.sql çalıştırılmadıysa: yalnızca temel yetkiler
+    myProfile = { is_admin: false, banned: false, roles: null };
+    myPerms = new Set(['share']);
+  } else {
+    myProfile = data;
+    myPerms = new Set((data.roles && data.roles.perms) || []);
+  }
+  if (myProfile.banned) {
+    appUserId = null;
+    await sb.auth.signOut();
+    authMessage('Hesabın banlandı' + (myProfile.ban_reason ? `: ${myProfile.ban_reason}` : '.'));
+    return false;
+  }
+  const ab = $('#openAdmin');
+  if (ab) ab.hidden = !myProfile.is_admin;
+  return true;
+}
+async function loadSiteSettings() {
+  const { data } = await sb.from('site_settings').select('*');
+  siteSettings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
+  if (savedSettings.level === undefined && siteSettings.noise_default != null) {
+    settings.level = Number(siteSettings.noise_default);
+  }
+}
+/* Atılma / susturulma / ban olayları ve site ayarı değişiklikleri anında gelir */
+function startModFeeds() {
+  actionsCh = sb
+    .channel('mod-actions')
+    .on('postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'admin_actions', filter: `target_uid=eq.${me.uid}` },
+      (p) => onModAction(p.new))
+    .subscribe();
+  siteCh = sb
+    .channel('site-settings')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, (p) => {
+      if (p.new && p.new.key) siteSettings[p.new.key] = p.new.value;
+      if (current && siteSettings.share_enabled === false && !(myProfile && myProfile.is_admin)) stopShare(true);
+    })
+    .subscribe();
+}
+async function onModAction(a) {
+  if (a.action === 'kick') {
+    if (current && (!a.room_id || a.room_id === current.id)) {
+      await leaveRoom();
+      toast('Bir yetkili seni odadan çıkardı.', true);
+    }
+  } else if (a.action === 'mute') {
+    if (current) { muted = true; applyAudioState(); }
+    toast('Bir yetkili seni susturdu.', true);
+  } else if (a.action === 'unmute') {
+    toast('Susturman kaldırıldı. Mikrofonu açabilirsin.');
+  } else if (a.action === 'ban') {
+    await leaveRoom();
+    await sb.auth.signOut();
+    setTimeout(() => authMessage('Hesabın banlandı' + (a.reason ? `: ${a.reason}` : '.')), 300);
+  }
+}
+
 function exitApp() {
   appUserId = null;
-  for (const ch of [lobbyCh, roomsCh]) if (ch) sb.removeChannel(ch);
-  lobbyCh = roomsCh = null;
+  for (const ch of [lobbyCh, roomsCh, actionsCh, siteCh]) if (ch) sb.removeChannel(ch);
+  lobbyCh = roomsCh = actionsCh = siteCh = null;
+  myProfile = null; myPerms = new Set(['share']);
   rooms = [];
   lobbyUsers = new Map();
   $('#app').hidden = true;
@@ -460,60 +542,82 @@ async function getMic() {
       }],
     },
   });
-  // Stüdyo modunda ses olduğu gibi gider
-  if (studio) return raw;
+  // Stüdyo veya ultra düşük gecikme modunda ses işleme zinciri yok: ses mikrofondan doğrudan gider
+  if (studio || settings.ultra) {
+    try { raw.getAudioTracks()[0].contentHint = 'speech'; } catch { /* yoksay */ }
+    return raw;
+  }
   try { return processMic(raw); } catch { return raw; }
 }
 
-/* Konuşma modu: alçak frekans (uğultu/dip ses) filtresi + gürültü kapısı.
-   Sen konuşmuyorken mikrofon sessize alınır, konuşunca anında açılır. */
-/* Gürültü engelleme seviyesi (0-100). 100 = en sert, 0 = kapı kapalı (yalnızca filtre).
-   Seviye yükseldikçe: eşik artar (daha az arka plan sesi), alçak ses kesimi yükselir. */
+/* Konuşma modu: ses bandı filtresi + AKILLI gürültü kapısı.
+   Kapı, ortamın sürekli sesini (fan, klavye, TV, uğultu) kendisi öğrenir ve eşiği
+   onun üstüne koyar; sen konuşmuyorken mikrofon kapanır, konuşunca anında açılır.
+   Seviye 0-100: yükseldikçe eşik artar, alçak/yüksek frekans kesimi sertleşir. */
 const lerp = (a, b, t) => a + (b - a) * t;
-const lvl = () => Math.min(100, Math.max(0, Number(settings.level ?? 100))) / 100;
-const gateOpen = () => lerp(0.004, 0.045, lvl());
+const lvl = () => Math.min(100, Math.max(0, Number(settings.level ?? 90))) / 100;
+const gateOpen = () => lerp(0.004, 0.05, lvl());          // en düşük açılma eşiği (mutlak)
 const gateClose = () => gateOpen() * 0.6;
-const gateHold = () => lerp(450, 220, lvl());
-const cutoff = () => lerp(80, 200, lvl());
+const gateHold = () => lerp(420, 160, lvl());              // konuşma bitince kapı kaç ms açık kalsın
+const cutoff = () => lerp(80, 260, lvl());                 // alçak ses kesimi (Hz)
+const hiCut = () => lerp(12000, 6500, lvl());              // yüksek ses kesimi (Hz)
+const floorMult = () => lerp(1.8, 5.5, lvl());             // ortam gürültüsünün kaç katı = konuşma
+const closedGain = () => (lvl() >= 0.6 ? 0 : 0.12);        // kapalıyken kalan ses
 function processMic(raw) {
   const ctx = audioCtx();
   const src = ctx.createMediaStreamSource(raw);
 
-  const hp = ctx.createBiquadFilter();     // seviyeye göre 80-200 Hz altını kes (uğultu, masa/klavye gümbürtüsü)
-  hp.type = 'highpass'; hp.frequency.value = cutoff(); hp.Q.value = 0.8;
-  const hp2 = ctx.createBiquadFilter();    // ikinci kat: daha dik kesim
-  hp2.type = 'highpass'; hp2.frequency.value = cutoff(); hp2.Q.value = 0.8;
-  const lp = ctx.createBiquadFilter();     // 12 kHz üstündeki tıslamayı kes
-  lp.type = 'lowpass'; lp.frequency.value = 12000;
-
+  const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.Q.value = 0.8;
+  const hp2 = ctx.createBiquadFilter(); hp2.type = 'highpass'; hp2.Q.value = 0.8;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.7;
   const gate = ctx.createGain();
-  const meter = ctx.createAnalyser();
-  meter.fftSize = 512;
+  const meter = ctx.createAnalyser(); meter.fftSize = 512;
   const dest = ctx.createMediaStreamDestination();
+  const tune = () => { hp.frequency.value = cutoff(); hp2.frequency.value = cutoff(); lp.frequency.value = hiCut(); };
+  tune();
 
   src.connect(hp); hp.connect(hp2); hp2.connect(lp);
   lp.connect(meter);
-  if (lvl() > 0) { lp.connect(gate); gate.connect(dest); } else { lp.connect(dest); }
+  lp.connect(gate); gate.connect(dest);       // kapı her zaman bağlı; seviye 0 ise hiç kapanmaz
+  gate.gain.value = lvl() === 0 ? 1 : 0;
 
   const buf = new Float32Array(meter.fftSize);
-  let open = false, lastLoud = 0;
+  let open = lvl() === 0, lastLoud = 0, floor = 0.004;
   const timer = setInterval(() => {
-    if (lvl() === 0) return;
+    if (lvl() === 0) {
+      if (!open) { open = true; gate.gain.setTargetAtTime(1, ctx.currentTime, 0.01); }
+      return;
+    }
     meter.getFloatTimeDomainData(buf);
     let sum = 0;
     for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
     const rms = Math.sqrt(sum / buf.length);
     const now = performance.now();
-    if (rms > (open ? gateClose() : gateOpen())) { lastLoud = now; }
+
+    // Ortam gürültüsü tahmini: sessizken yavaşça yukarı, düşüşte hızlıca aşağı
+    if (rms < floor) floor += (rms - floor) * 0.25;
+    else if (!open) floor += (rms - floor) * 0.004;
+    floor = Math.min(floor, 0.06);
+
+    let openTh = gateOpen(), closeTh = gateClose();
+    if (settings.smartGate !== false) {
+      openTh = Math.max(openTh, floor * floorMult());
+      closeTh = Math.max(closeTh, floor * floorMult() * 0.65);
+    }
+    if (rms > (open ? closeTh : openTh)) lastLoud = now;
     const shouldOpen = now - lastLoud < gateHold();
     if (shouldOpen !== open) {
       open = shouldOpen;
-      gate.gain.setTargetAtTime(open ? 1 : 0, ctx.currentTime, open ? 0.01 : 0.08);
+      gate.gain.setTargetAtTime(open ? 1 : closedGain(), ctx.currentTime, open ? 0.008 : 0.05);
     }
   }, 10);
-  gate.gain.value = 0;
 
   const out = dest.stream;
+  try { out.getAudioTracks()[0].contentHint = 'speech'; } catch { /* yoksay */ }
+  out._update = () => {                         // ayar değişince bağlantıyı yenilemeden uygula
+    tune();
+    if (lvl() === 0) gate.gain.setTargetAtTime(1, ctx.currentTime, 0.01);
+  };
   out._cleanup = () => {
     clearInterval(timer);
     try { src.disconnect(); hp.disconnect(); hp2.disconnect(); lp.disconnect(); gate.disconnect(); } catch { /* yoksay */ }
@@ -531,9 +635,13 @@ function tuneOpus(sdp) {
   const params =
     `minptime=10;useinbandfec=1;usedtx=0;stereo=${+stereo};sprop-stereo=${+stereo};` +
     `maxaveragebitrate=${bitrate};maxplaybackrate=48000;cbr=0`;
-  const re = new RegExp(`a=fmtp:${pt} [^\\r\\n]*`);
-  if (re.test(sdp)) return sdp.replace(re, `a=fmtp:${pt} ${params}`);
-  return sdp.replace(m[0], `${m[0]}\r\na=fmtp:${pt} ${params}`);
+  // Her ses bölümü (mikrofon + ekran sesi) için ayrı ayrı uygula
+  sdp = sdp.replace(/a=ptime:\d+\r\n/g, '').replace(/a=maxptime:\d+\r\n/g, '');
+  const re = new RegExp(`a=fmtp:${pt} [^\\r\\n]*`, 'g');
+  if (re.test(sdp)) sdp = sdp.replace(re, `a=fmtp:${pt} ${params}`);
+  else sdp = sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=fmtp:${pt} ${params}`);
+  // 10 ms'lik küçük paketler = daha düşük gecikme
+  return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:10\r\na=maxptime:20`);
 }
 async function tuneSenders(pc) {
   const br = MODES[settings.mode].bitrate;
@@ -552,13 +660,13 @@ async function tuneSenders(pc) {
    WebRTC
    ============================================================ */
 // Alıcı ses tamponu (ms). 0 = en düşük gecikme. Ses cızırdıyorsa 30-60 yap.
-const JITTER_MS = 0;
+const jitterMs = () => Number(settings.jitter || 0);
 
 const signal = (to, kind, data) =>
   voiceCh && voiceCh.send({ type: 'broadcast', event: 'signal', payload: { from: me.tab, to, kind, data } });
 
 function createPeer(id) {
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4 });
   const audio = new Audio();
   audio.autoplay = true;
   audio.muted = deafened;
@@ -566,9 +674,10 @@ function createPeer(id) {
   if (settings.speakerId && audio.setSinkId) audio.setSinkId(settings.speakerId).catch(() => {});
   $('#audioSink').append(audio);
 
-  const peer = { id, pc, audio, state: 'new', pending: [], remoteSet: false };
+  const peer = { id, pc, audio, state: 'new', pending: [], remoteSet: false, watching: false, sAudio: null };
   for (const t of localStream.getAudioTracks()) pc.addTrack(t, localStream);
-  // Ekran paylaşımı için baştan bir video kanalı açık tutulur; yeniden pazarlık gerekmez
+  // Ekran paylaşımı için baştan bir ses + video kanalı açık tutulur; yeniden pazarlık gerekmez
+  peer.sa = pc.addTransceiver('audio', { direction: 'sendrecv' });
   const vt = pc.addTransceiver('video', { direction: 'sendrecv' });
   peer.vsender = vt.sender;
   peer.videoStream = null;
@@ -577,19 +686,36 @@ function createPeer(id) {
   pc.ontrack = (e) => {
     if (e.track.kind === 'video') {
       peer.videoStream = new MediaStream([e.track]);
+      try { e.receiver.jitterBufferTarget = 0; } catch { /* yoksay */ }
+      try { e.receiver.playoutDelayHint = 0; } catch { /* yoksay */ }
       renderShares();
       return;
     }
+    if (e.transceiver === peer.sa) {          // karşı tarafın ekran sesi
+      if (!peer.sAudio) {
+        peer.sAudio = new Audio();
+        peer.sAudio.autoplay = true;
+        if (settings.speakerId && peer.sAudio.setSinkId) peer.sAudio.setSinkId(settings.speakerId).catch(() => {});
+        $('#audioSink').append(peer.sAudio);
+      }
+      peer.sAudio.srcObject = new MediaStream([e.track]);
+      peer.sAudio.muted = deafened || !watching.has(id);
+      peer.sAudio.play().catch(() => {});
+      return;
+    }
     // Gecikme: alıcı tamponunu olabildiğince küçük tut
-    try { e.receiver.jitterBufferTarget = JITTER_MS; } catch { /* yoksay */ }
-    try { e.receiver.playoutDelayHint = JITTER_MS / 1000; } catch { /* yoksay */ }
+    setReceiverDelay(e.receiver);
     audio.srcObject = e.streams[0];
     audio.play().catch(() => {});
     watchStream(id, e.streams[0]);
   };
   pc.onconnectionstatechange = () => {
     peer.state = pc.connectionState;
-    if (peer.state === 'connected') { tuneSenders(pc); if (screenStream) applyVideoParams(peer); }
+    if (peer.state === 'connected') {
+      tuneSenders(pc);
+      if (screenStream) applyVideoParams(peer);
+      if (watching.has(id)) signal(id, 'watch', { on: true });   // yeniden bağlanınca izlemeye devam
+    }
     if ((peer.state === 'failed' || peer.state === 'closed') && peers.get(id) === peer) {
       closePeer(id);
       setTimeout(() => {
@@ -603,6 +729,44 @@ function createPeer(id) {
   return peer;
 }
 
+/* Her bağlantının gerçek gecikmesi (ping) ve yolu: doğrudan mı, aktarma sunucusu (TURN) üzerinden mi */
+let statsTimer = null;
+function pingText(p) {
+  if (p.rtt == null) return '';
+  return `${p.rtt} ms · ${p.relay ? 'aktarmalı' : 'doğrudan'}`;
+}
+function paintPing(id, p) {
+  const n = document.querySelector(`[data-ping="${CSS.escape(id)}"]`);
+  if (!n) return;
+  n.textContent = pingText(p);
+  n.dataset.q = p.rtt == null ? '' : p.rtt <= 60 && !p.relay ? 'good' : p.rtt <= 130 ? 'mid' : 'bad';
+}
+async function pollStats() {
+  for (const [id, p] of peers) {
+    if (p.state !== 'connected') continue;
+    try {
+      const rep = await p.pc.getStats();
+      let pair = null;
+      const locals = new Map();
+      rep.forEach((r) => {
+        if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
+        if (r.type === 'local-candidate') locals.set(r.id, r);
+      });
+      if (pair && pair.currentRoundTripTime != null) {
+        p.rtt = Math.round(pair.currentRoundTripTime * 1000);
+        const lc = locals.get(pair.localCandidateId);
+        p.relay = !!(lc && lc.candidateType === 'relay');
+      }
+      paintPing(id, p);
+    } catch { /* yoksay */ }
+  }
+}
+
+function setReceiverDelay(r) {
+  try { r.jitterBufferTarget = jitterMs(); } catch { /* yoksay */ }
+  try { r.playoutDelayHint = jitterMs() / 1000; } catch { /* yoksay */ }
+}
+
 function closePeer(id) {
   const p = peers.get(id);
   if (!p) return;
@@ -610,6 +774,7 @@ function closePeer(id) {
   try { p.pc.close(); } catch { /* yoksay */ }
   p.audio.srcObject = null;
   p.audio.remove();
+  if (p.sAudio) { p.sAudio.srcObject = null; p.sAudio.remove(); }
   unwatch(id);
   renderShares();
 }
@@ -656,6 +821,10 @@ async function onSignal({ from, to, kind, data }) {
       } else if (peer.remoteSet) {
         await peer.pc.addIceCandidate(data).catch(() => {});
       } else peer.pending.push(data);
+    } else if (kind === 'watch') {
+      // Karşı taraf yayınımı izlemeye başladı / bıraktı: izlemeyen kişiye veri göndermiyoruz
+      const peer = peers.get(from);
+      if (peer) { peer.watching = !!data.on; applyVideoParams(peer); renderShares(); }
     }
   } catch (err) { console.warn('sinyal hatası', kind, err); }
 }
@@ -663,7 +832,12 @@ async function onSignal({ from, to, kind, data }) {
 /* ============================================================
    Odaya gir / çık
    ============================================================ */
-const meta = () => ({ name: me.name, muted, deafened, joinedAt, uid: me.uid, sharing: !!screenStream });
+const meta = () => ({
+  name: me.name, muted, deafened, joinedAt, uid: me.uid, sharing: !!screenStream,
+  role: myProfile && myProfile.roles ? myProfile.roles.name : null,
+  color: myProfile && myProfile.roles ? myProfile.roles.color : null,
+  admin: !!(myProfile && myProfile.is_admin),
+});
 
 async function joinRoom(room) {
   if (joining) return;
@@ -679,6 +853,8 @@ async function joinRoom(room) {
     audioCtx();
     current = room;
     joinedAt = Date.now();
+    clearInterval(statsTimer);
+    statsTimer = setInterval(pollStats, 2000);
     muted = false; deafened = false; premute = false;
     participants.clear();
     watchStream(me.tab, localStream);
@@ -727,6 +903,7 @@ function onSync() {
     return;
   }
   for (const id of [...peers.keys()]) if (!participants.has(id)) closePeer(id);
+  for (const id of [...watching]) if (!participants.has(id)) watching.delete(id);
   // Teklifi her çiftte kimliği büyük olan başlatır; iki taraf aynı anda teklif göndermez
   for (const id of participants.keys()) {
     if (id !== me.tab && !peers.has(id) && me.tab > id) startCall(id);
@@ -738,6 +915,7 @@ function onSync() {
 async function leaveRoom() {
   if (!current && !voiceCh && !localStream) return;
   stopShare(false);
+  clearInterval(statsTimer); statsTimer = null;
   for (const id of [...peers.keys()]) closePeer(id);
   earlyIce.clear();
   if (voiceCh) { try { await voiceCh.untrack(); } catch { /* yoksay */ } sb.removeChannel(voiceCh); voiceCh = null; }
@@ -752,6 +930,9 @@ async function leaveRoom() {
   $('#shares').replaceChildren();
   $('#shares').hidden = true;
   shareEls.clear();
+  watching.clear();
+  focusId = null;
+  closeMenu();
   $('#msgs').replaceChildren();
   $('#room').hidden = true;
   $('#home').hidden = false;
@@ -781,11 +962,28 @@ function renderGrid() {
       ring.append(b);
     }
     canvases.set(id, cv);
-    tile.append(ring, el('div', 'tile-name', m.name + (id === me.tab ? ' (sen)' : '')));
+    const label = id === me.tab ? ' (sen)' : (m.uid && m.uid === me.uid ? ' (diğer oturumun)' : '');
+    tile.append(ring, el('div', 'tile-name', m.name + label));
+    if (m.role) {
+      const rl = el('div', 'tile-role', m.role);
+      if (m.color) rl.style.setProperty('--role', m.color);
+      tile.append(rl);
+    }
+    if (id !== me.tab && m.uid && m.uid !== me.uid && !m.admin && (can('kick') || can('mute') || can('ban'))) {
+      const mb = el('button', 'icon-btn tile-menu');
+      mb.type = 'button'; mb.title = 'Üye işlemleri'; mb.setAttribute('aria-label', `${m.name} için işlemler`);
+      mb.innerHTML = svg('more');
+      mb.onclick = (ev) => { ev.stopPropagation(); openMemberMenu(mb, m); };
+      ring.append(mb);
+    }
 
     if (id !== me.tab) {
       const st = peers.get(id) && peers.get(id).state;
       if (st && st !== 'connected') tile.append(el('div', 'tile-state', 'bağlanıyor…'));
+      const pg = el('div', 'tile-ping');
+      pg.dataset.ping = id;
+      tile.append(pg);
+      if (peers.get(id)) paintPing(id, peers.get(id));
       const vol = document.createElement('input');
       vol.type = 'range'; vol.min = '0'; vol.max = '1'; vol.step = '0.05';
       vol.value = String(volumes.get(id) ?? 1);
@@ -799,6 +997,8 @@ function renderGrid() {
       tile.append(vol);
     }
     grid.append(tile);
+    const pe = peers.get(id);
+    if (pe) paintPing(id, pe);
   }
   $('#roomMeta').textContent = `${participants.size}/${current.max_users} kişi`;
 }
@@ -806,7 +1006,7 @@ function renderGrid() {
 /* ---------- Kontrol çubuğu ---------- */
 function applyAudioState() {
   if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
-  peers.forEach((p) => (p.audio.muted = deafened));
+  peers.forEach((p) => { p.audio.muted = deafened; if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); });
   updateDock();
   if (voiceCh) voiceCh.track(meta());
 }
@@ -855,6 +1055,13 @@ const shareDlg = $('#shareDlg');
 const canShare = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 if (!canShare) $('#btnShare').hidden = true;
 
+const isAdmin = () => !!(myProfile && myProfile.is_admin);
+const shareAllowed = () => siteSettings.share_enabled !== false || isAdmin();
+const maxRes = () => Number(siteSettings.max_share_res || 1080);
+
+/* Herkes aynı anda yayın açabilir. Her yayıncı, yalnızca onu İZLEYEN kişilere veri gönderir
+   (izleyici "İzle" deyince 'watch' sinyali gider). Böylece 5 kişi yayın açsa bile kimse
+   izlemediği yayının yükünü taşımaz. */
 async function applyVideoParams(peer) {
   if (!screenStream || !peer.vsender) return;
   const track = screenStream.getVideoTracks()[0];
@@ -865,6 +1072,9 @@ async function applyVideoParams(peer) {
   const p = peer.vsender.getParameters();
   if (!p.encodings || !p.encodings.length) p.encodings = [{}];
   const e = p.encodings[0];
+  e.active = !!peer.watching;
+  e.priority = 'high';
+  e.networkPriority = 'high';
   e.maxBitrate = SHARE_KBPS[res][fps] * 1000;
   e.maxFramerate = fps;
   e.scaleResolutionDownBy = Math.max(1, srcH / q.h);
@@ -873,31 +1083,47 @@ async function applyVideoParams(peer) {
     delete p.degradationPreference;
     try { await peer.vsender.setParameters(p); } catch { /* yoksay */ }
   }
+  const as = peer.sa && peer.sa.sender;
+  if (as && as.track) {
+    const ap = as.getParameters();
+    if (!ap.encodings || !ap.encodings.length) ap.encodings = [{}];
+    ap.encodings[0].active = !!peer.watching;
+    ap.encodings[0].maxBitrate = 128000;
+    try { await as.setParameters(ap); } catch { /* yoksay */ }
+  }
 }
 async function attachVideo(peer) {
   if (!peer.vsender) return;
   const track = screenStream ? screenStream.getVideoTracks()[0] : null;
   try { await peer.vsender.replaceTrack(track); } catch { return; }
+  const at = screenStream ? screenStream.getAudioTracks()[0] || null : null;
+  if (peer.sa) { try { await peer.sa.sender.replaceTrack(at); } catch { /* yoksay */ } }
   if (track) applyVideoParams(peer);
 }
 function pushPresence() { if (voiceCh) voiceCh.track(meta()); }
 
-async function startShare(res, fps) {
+async function startShare(res, fps, withAudio) {
   if (!current || !localStream) return;
+  if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
+  if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
+  if (Number(res) > maxRes()) res = String(maxRes());
   const q = SHARE_RES[res];
   let stream;
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: fps, max: fps } },
-      audio: false,
+      audio: withAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
     });
   } catch (err) {
     if (err && err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast('Ekran paylaşımı başlatılamadı.', true);
     return;
   }
+  if (withAudio && !stream.getAudioTracks().length) {
+    toast('Ses paylaşılamadı. Pencere seçerken "Sistem sesini / sekme sesini paylaş" kutusunu işaretle (Chrome, Edge).');
+  }
   if (screenStream) stopShare(false);
   screenStream = stream;
-  settings.shareRes = res; settings.shareFps = fps; saveSettings();
+  settings.shareRes = res; settings.shareFps = fps; settings.shareAudio = !!withAudio; saveSettings();
   const track = stream.getVideoTracks()[0];
   try { track.contentHint = fps >= 30 ? 'motion' : 'detail'; } catch { /* yoksay */ }
   track.onended = () => stopShare(true);   // tarayıcının "Paylaşımı durdur" düğmesi
@@ -908,11 +1134,18 @@ async function startShare(res, fps) {
 }
 function stopShare(notify = true) {
   if (!screenStream) return;
-  const s = screenStream;
+  const st = screenStream;
   screenStream = null;
-  s.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  st.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   peers.forEach((p) => attachVideo(p));
   if (notify) { pushPresence(); renderShares(); updateDock(); }
+}
+
+function setWatching(id, on) {
+  if (on) { watching.add(id); if (!focusId) focusId = id; }
+  else { watching.delete(id); if (focusId === id) focusId = null; }
+  signal(id, 'watch', { on });
+  renderShares();
 }
 
 function renderShares() {
@@ -920,24 +1153,44 @@ function renderShares() {
   if (!box) return;
   const items = [];
   for (const [id, m] of participants) {
-    if (!m.sharing) continue;
-    if (id === me.tab) { items.push([id, m, null]); continue; }
-    const p = peers.get(id);
-    if (p && p.videoStream) items.push([id, m, p.videoStream]);
+    if (!m.sharing) { watching.delete(id); continue; }
+    items.push({ id, m, self: id === me.tab, p: peers.get(id) });
   }
-  const keep = new Set(items.map((i) => i[0]));
-  for (const [id, v] of shareEls) if (!keep.has(id)) { v.srcObject = null; shareEls.delete(id); }
+  const live = new Set(items.map((i) => i.id));
+  for (const [id, v] of shareEls) {
+    if (!live.has(id) || !watching.has(id)) { v.srcObject = null; shareEls.delete(id); }
+  }
+  if (focusId && !(live.has(focusId) && watching.has(focusId))) focusId = null;
+  peers.forEach((p) => { if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); });
+
   box.replaceChildren();
-  for (const [id, m, stream] of items) {
-    if (!stream) {                                  // kendi paylaşımımız: önizleme yerine küçük bilgi çubuğu
+  box.classList.toggle('has-focus', !!focusId);
+  for (const it of items) {
+    const { id, m } = it;
+    if (it.self) {                                   // kendi yayınımız: bilgi çubuğu
+      const viewers = [...peers.values()].filter((p) => p.watching).length;
       const bar = el('div', 'share-self');
-      const q = `${settings.shareRes}p · ${settings.shareFps} fps`;
-      bar.append(el('span', null, `Ekranını paylaşıyorsun · ${q}`));
+      bar.append(el('span', null, `Ekranını paylaşıyorsun · ${settings.shareRes}p · ${settings.shareFps} fps · ${viewers} izleyici`));
       const stop = el('button', 'btn btn-ghost', 'Durdur');
       stop.type = 'button';
       stop.onclick = () => stopShare(true);
       bar.append(stop);
       box.append(bar);
+      continue;
+    }
+    const card = el('figure', 'share' + (id === focusId ? ' is-focus' : ''));
+    if (!watching.has(id)) {                         // henüz izlenmiyor: Discord'daki gibi "İzle" kartı
+      card.classList.add('is-idle');
+      const idle = el('div', 'share-idle');
+      idle.append(avatarEl(m.name), el('strong', null, `${m.name} ekran paylaşıyor`));
+      const b = el('button', 'btn btn-primary');
+      b.type = 'button';
+      const ic = el('span'); ic.dataset.icon = 'eye'; ic.innerHTML = svg('eye');
+      b.append(ic, document.createTextNode('Yayını izle'));
+      b.onclick = () => setWatching(id, true);
+      idle.append(b);
+      card.append(idle);
+      box.append(card);
       continue;
     }
     let v = shareEls.get(id);
@@ -946,15 +1199,20 @@ function renderShares() {
       v.autoplay = true; v.playsInline = true; v.muted = true;
       shareEls.set(id, v);
     }
-    if (v.srcObject !== stream) v.srcObject = stream;
+    const stream = it.p && it.p.videoStream;
+    if (stream && v.srcObject !== stream) v.srcObject = stream;
     v.play().catch(() => {});
-    const card = el('figure', 'share');
-    const fs = el('button', 'icon-btn share-fs');
-    fs.type = 'button'; fs.title = 'Tam ekran'; fs.setAttribute('aria-label', 'Tam ekran');
+    const fs = el('button', 'icon-btn'); fs.type = 'button'; fs.title = 'Tam ekran'; fs.setAttribute('aria-label', 'Tam ekran');
     fs.innerHTML = svg('expand');
     fs.onclick = () => { if (v.requestFullscreen) v.requestFullscreen(); };
+    const foc = el('button', 'btn btn-ghost btn-xs', id === focusId ? 'Küçült' : 'Büyüt'); foc.type = 'button';
+    foc.onclick = () => { focusId = id === focusId ? null : id; renderShares(); };
+    const stop = el('button', 'btn btn-ghost btn-xs', 'İzlemeyi bırak'); stop.type = 'button';
+    stop.onclick = () => setWatching(id, false);
+    const ctrl = el('div', 'share-ctrl'); ctrl.append(foc, stop, fs);
     v.ondblclick = fs.onclick;
-    card.append(v, el('figcaption', 'share-cap', `${m.name} ekran paylaşıyor`), fs);
+    card.append(v, el('figcaption', 'share-cap', `${m.name} · ekran`), ctrl);
+    if (!stream) card.append(el('div', 'share-wait', 'Yayın bağlanıyor…'));
     box.append(card);
   }
   box.hidden = items.length === 0;
@@ -963,15 +1221,59 @@ function renderShares() {
 $('#btnShare').onclick = () => {
   if (screenStream) { stopShare(true); return; }
   if (!current) return;
+  if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
+  if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
+  const max = maxRes();
+  document.querySelectorAll('input[name="res"]').forEach((r) => { r.disabled = Number(r.value) > max; });
+  if (Number(settings.shareRes) > max) settings.shareRes = String(max);
   document.querySelector(`input[name="res"][value="${settings.shareRes}"]`).checked = true;
   $('#shareFps').value = String(settings.shareFps);
+  $('#shareAudio').checked = !!settings.shareAudio;
   shareDlg.showModal();
 };
 $('#shareForm').addEventListener('submit', () => {
   const res = document.querySelector('input[name="res"]:checked').value;
   const fps = Number($('#shareFps').value);
-  startShare(res, fps);
+  startShare(res, fps, $('#shareAudio').checked);
 });
+
+/* ============================================================
+   Üye işlemleri (rol yetkilerine göre): sustur · odadan at · banla
+   Yetkiler sunucuda (mod_action) doğrulanır; menü yalnızca kolaylık.
+   ============================================================ */
+function closeMenu() { const m = document.getElementById('memberMenu'); if (m) m.remove(); }
+document.addEventListener('click', closeMenu);
+window.addEventListener('resize', closeMenu);
+
+async function modAction(target, act, reason) {
+  const { error } = await sb.rpc('mod_action', { target, act, room: current ? current.id : null, reason: reason || null });
+  if (error) return toast(error.message || 'İşlem yapılamadı.', true);
+  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', ban: 'Üye banlandı.' }[act] || 'Tamam.');
+}
+function openMemberMenu(btn, m) {
+  closeMenu();
+  const menu = el('div', 'menu');
+  menu.id = 'memberMenu';
+  menu.setAttribute('role', 'menu');
+  const add = (label, fn, danger) => {
+    const b = el('button', 'menu-item' + (danger ? ' is-danger' : ''), label);
+    b.type = 'button'; b.setAttribute('role', 'menuitem');
+    b.onclick = (e) => { e.stopPropagation(); closeMenu(); fn(); };
+    menu.append(b);
+  };
+  menu.append(el('div', 'menu-title', m.name));
+  if (can('mute')) add('Mikrofonunu kapat', () => modAction(m.uid, 'mute'));
+  if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
+  if (can('ban')) add('Banla…', () => {
+    const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
+    if (reason === null) return;
+    modAction(m.uid, 'ban', reason.trim());
+  }, true);
+  document.body.append(menu);
+  const r = btn.getBoundingClientRect();
+  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+}
 
 $('#btnLeave').onclick = () => leaveRoom();
 
@@ -1089,21 +1391,35 @@ $('#openSettings').onclick = async () => {
   $('#setNoise').checked = settings.noise;
   $('#setAgc').checked = settings.agc;
   if ($('#setLevel')) { $('#setLevel').value = settings.level; $('#levelVal').textContent = settings.level; }
+  $('#setSmart').checked = settings.smartGate !== false;
+  $('#setUltra').checked = !!settings.ultra;
+  $('#setJitter').value = String(settings.jitter || 0);
   settingsDlg.showModal();
 };
 $('#settingsForm').addEventListener('submit', async () => {
+  const prev = { mode: settings.mode, micId: settings.micId, speakerId: settings.speakerId, echo: settings.echo, noise: settings.noise, agc: settings.agc, ultra: settings.ultra };
   settings.mode = document.querySelector('input[name="mode"]:checked').value;
   settings.micId = $('#setMic').value;
   settings.speakerId = $('#setSpk').value;
   settings.echo = $('#setEcho').checked;
   settings.noise = $('#setNoise').checked;
   settings.agc = $('#setAgc').checked;
-  if ($('#setLevel')) settings.level = Number($('#setLevel').value);
+  settings.smartGate = $('#setSmart').checked;
+  settings.ultra = $('#setUltra').checked;
+  settings.jitter = Number($('#setJitter').value);
+  settings.level = Number($('#setLevel').value);
   saveSettings();
-  if (current) {
+  if (!current) return;
+  const needRejoin = Object.keys(prev).some((k) => prev[k] !== settings[k]);
+  if (needRejoin) {
     const r = current;
     await leaveRoom();
     joinRoom(r);
+  } else {
+    // Gürültü seviyesi ve gecikme ayarı odadan çıkmadan anında uygulanır
+    if (localStream && localStream._update) localStream._update();
+    peers.forEach((p) => p.pc.getReceivers().forEach(setReceiverDelay));
+    toast('Ayarlar uygulandı.');
   }
 });
 
