@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Yankı · sesli sohbet</title>
+  <meta name="description" content="Oda aç, arkadaşların girsin, konuşun. Kaliteli ses ve yazılı sohbet.">
+  <meta name="theme-color" content="#140F2B">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23140F2B'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23FFC247'/%3E%3Ccircle cx='16' cy='16' r='8.5' fill='none' stroke='%238A7CFF' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%238A7CFF' stroke-opacity='.45' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true"></div>
+
+  <!-- ===== Giriş / kayıt ===== -->
+  <div id="auth" class="auth" hidden>
+    <div class="auth-art" aria-hidden="true">
+      <div class="rings"><i></i><i></i><i></i><i></i><b data-icon="mic"></b></div>
+    </div>
+    <div class="auth-panel">
+      <div class="brand brand-lg"><span class="logo" data-icon="logo"></span><span>Yankı</span></div>
+      <h1 class="auth-title">Sesli odalara hoş geldin.</h1>
+
+      <div class="seg" role="tablist" aria-label="Giriş türü">
+        <button type="button" role="tab" id="tabLogin" aria-selected="true">Giriş yap</button>
+        <button type="button" role="tab" id="tabSignup" aria-selected="false">Kayıt ol</button>
+      </div>
+
+      <form id="authForm" class="form" novalidate>
+        <label class="field" id="nameField" hidden>
+          <span>Kullanıcı adı</span>
+          <input id="authName" type="text" maxlength="20" autocomplete="nickname" placeholder="Odada böyle görünürsün">
+        </label>
+        <label class="field">
+          <span>E-posta</span>
+          <input id="authEmail" type="email" autocomplete="email" required placeholder="ornek@posta.com">
+        </label>
+        <label class="field">
+          <span>Şifre</span>
+          <input id="authPass" type="password" autocomplete="current-password" minlength="6" required placeholder="En az 6 karakter">
+        </label>
+        <p id="authMsg" class="form-msg" role="alert" hidden></p>
+        <button id="authSubmit" class="btn btn-primary btn-block" type="submit">Giriş yap</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===== Uygulama ===== -->
+  <div id="app" class="app" hidden>
+    <aside class="rail">
+      <div class="brand"><span class="logo" data-icon="logo"></span><span>Yankı</span></div>
+
+      <div class="rail-head">
+        <h2>Odalar</h2>
+        <button id="newRoom" class="icon-btn" aria-label="Yeni oda aç" title="Yeni oda aç"><span data-icon="plus"></span></button>
+      </div>
+      <nav id="roomList" class="rooms" aria-label="Odalar"></nav>
+
+      <div class="me">
+        <div id="meAvatar" class="avatar avatar-sm"></div>
+        <div class="me-text">
+          <strong id="meName"></strong>
+          <span id="meState">Çevrimiçi</span>
+        </div>
+        <button id="openSettings" class="icon-btn" aria-label="Ses ayarları" title="Ses ayarları"><span data-icon="sliders"></span></button>
+        <button id="logout" class="icon-btn" aria-label="Çıkış yap" title="Çıkış yap"><span data-icon="logout"></span></button>
+      </div>
+    </aside>
+
+    <main class="stage">
+      <!-- Oda seçilmemişken -->
+      <section id="home" class="home">
+        <div class="home-copy">
+          <h1>Oda aç.<br>Konuşalım.</h1>
+          <p>Bir oda seç ya da yenisini aç. Sesin yalnızca o odadaki kişilere gider, yazılı sohbet de odada kalır.</p>
+          <div class="home-actions">
+            <button id="homeNew" class="btn btn-primary">Yeni oda aç</button>
+          </div>
+          <div id="invite" class="invite" hidden>
+            <p>Şu odaya davet edildin: <strong id="inviteName"></strong></p>
+            <button id="inviteJoin" class="btn btn-ghost">Odaya katıl</button>
+          </div>
+        </div>
+        <div class="rings" aria-hidden="true"><i></i><i></i><i></i><i></i><b data-icon="mic"></b></div>
+      </section>
+
+      <!-- Bir odadayken -->
+      <section id="room" class="room" hidden>
+        <div class="voice">
+          <header class="room-head">
+            <div class="room-title">
+              <h2 id="roomTitle"></h2>
+              <p id="roomMeta"></p>
+            </div>
+            <button id="copyInvite" class="btn btn-ghost"><span data-icon="link"></span>Davet bağlantısı</button>
+          </header>
+
+          <div id="grid" class="grid"></div>
+
+          <div class="dock-wrap">
+            <div class="dock" role="toolbar" aria-label="Ses kontrolleri">
+              <button id="btnMute" class="dock-btn" aria-label="Mikrofonu kapat" title="Mikrofon"><span data-icon="mic"></span></button>
+              <button id="btnDeafen" class="dock-btn" aria-label="Sesi kapat" title="Kulaklık"><span data-icon="headphones"></span></button>
+              <span class="dock-sep" aria-hidden="true"></span>
+              <button id="btnLeave" class="dock-btn dock-leave" aria-label="Odadan ayrıl"><span data-icon="hangup"></span><em>Ayrıl</em></button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="chat" aria-label="Yazılı sohbet">
+          <header class="chat-head">
+            <h3>Yazılı sohbet</h3>
+            <span id="chatRoom"></span>
+          </header>
+          <div id="msgs" class="msgs" aria-live="polite"></div>
+          <form id="chatForm" class="composer" autocomplete="off">
+            <textarea id="chatInput" rows="1" maxlength="1000" placeholder="Odaya mesaj yaz" aria-label="Mesaj"></textarea>
+            <button class="send" type="submit" aria-label="Gönder"><span data-icon="send"></span></button>
+          </form>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <!-- ===== Oda oluştur ===== -->
+  <dialog id="createDlg" class="dlg">
+    <form id="createForm" method="dialog" class="form">
+      <h2>Yeni oda</h2>
+      <label class="field">
+        <span>Oda adı</span>
+        <input id="roomName" type="text" maxlength="40" required placeholder="Örn. Akşam sohbeti">
+      </label>
+      <label class="field">
+        <span>Kişi sınırı</span>
+        <select id="roomMax">
+          <option value="2">2 kişi</option>
+          <option value="4">4 kişi</option>
+          <option value="6" selected>6 kişi</option>
+          <option value="8">8 kişi</option>
+        </select>
+      </label>
+      <div class="dlg-actions">
+        <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
+        <button type="submit" class="btn btn-primary">Odayı aç</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ===== Ses ayarları ===== -->
+  <dialog id="settingsDlg" class="dlg dlg-wide">
+    <form id="settingsForm" method="dialog" class="form">
+      <h2>Ses ayarları</h2>
+
+      <fieldset class="modes">
+        <legend>Ses kalitesi</legend>
+        <label class="mode">
+          <input type="radio" name="mode" value="normal">
+          <span><strong>Konuşma</strong><small>128 kbps mono. Gürültü ve yankı bastırma açık. Çoğu durum için en iyisi.</small></span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="mode" value="studio">
+          <span><strong>Stüdyo</strong><small>256 kbps stereo, ses işleme kapalı. Müzik için; kulaklık şart, yoksa yankı olur.</small></span>
+        </label>
+      </fieldset>
+
+      <div class="two">
+        <label class="field"><span>Mikrofon</span><select id="setMic"></select></label>
+        <label class="field"><span>Hoparlör</span><select id="setSpk"></select></label>
+      </div>
+
+      <div class="checks">
+        <label><input type="checkbox" id="setEcho"> Yankı engelleme</label>
+        <label><input type="checkbox" id="setNoise"> Gürültü bastırma</label>
+        <label><input type="checkbox" id="setAgc"> Otomatik ses seviyesi</label>
+      </div>
+      <p class="hint">Odadaysan kaydettiğinde bağlantı yenilenir.</p>
+
+      <div class="dlg-actions">
+        <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
+        <button type="submit" class="btn btn-primary">Kaydet</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="audioSink" hidden></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
