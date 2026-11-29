@@ -672,7 +672,16 @@ body.is-dragging .room-item { transition: background .1s; }
 #cwName, .cw-who strong, .call-bar-text strong, .tile-name { color: var(--text); }
 .tile-name { position: relative; z-index: 1; text-shadow: 0 1px 6px rgba(0, 0, 0, .6); }
 
-/* Uygulamayı yükle düğmesi */
-.install-app { position: fixed; z-index: 70; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); box-shadow: 0 12px 34px rgba(0, 0, 0, .5); }
-.install-app[hidden] { display: none; }
-@media (display-mode: standalone) { .install-app { display: none; } }
+/* Uygulamayı indir bildirimi (küçük, kapatılabilir) */
+.install-banner { position: fixed; z-index: 70; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: min(320px, calc(100vw - 28px)); display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 10px; border-radius: 14px; background: var(--ink-3); border: 1px solid var(--line-2); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.install-banner[hidden] { display: none; }
+.install-banner img { border-radius: 8px; flex: none; }
+.ib-text { flex: 1; min-width: 0; display: grid; gap: 1px; line-height: 1.2; }
+.ib-text strong { color: var(--text); font-size: 13px; }
+.ib-text span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ib-close { flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; }
+.ib-close:hover, .ib-close:focus-visible { background: var(--ink-4); color: var(--text); }
+@media (max-width: 520px) { .install-banner { right: 12px; left: 12px; width: auto; } }
+@media (display-mode: standalone) { .install-banner { display: none; } }
+.install-banner .btn-primary { background: var(--amber); color: #2A1B00; backdrop-filter: none; font-weight: 700; }
+.install-banner .btn-primary:hover { background: #FFD16E; }
