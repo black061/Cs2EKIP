@@ -96,7 +96,7 @@ const MODES = {
 const savedSettings = JSON.parse(localStorage.getItem('yanki-settings') || '{}');
 const settings = Object.assign(
   { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true, level: 90, smartGate: true,
-    jitter: 0, ultra: false, shareFocus: 'motion', shareSurface: 'monitor', shareAudio: false,
+    jitter: 0, ultra: false, shareFocus: 'motion', shareSurface: 'monitor', shareAudio: false, shareRes: 1080,
     micGain: 100, master: 100, streamVol: 100, shareKbps: 128, ptt: false, pttKey: 'KeyV' },
   savedSettings,
 );
@@ -1212,6 +1212,7 @@ function onSync() {
 
 async function leaveRoom() {
   if (!current && !voiceCh && !localStream) return;
+  const gone = current;
   stopShare(false);
   whisperWith = null; whisperCalling = null; closeCallBanner(); paintWhisperBar();
   redoCount.clear(); missingSince.clear();
@@ -1239,6 +1240,14 @@ async function leaveRoom() {
   trackLobby();
   renderRooms();
   showInvite();
+  // Grup araması için açılan geçici oda, herkes çıkınca silinir
+  if (gone && /^Arama · /.test(gone.name) && gone.created_by === me.uid) {
+    setTimeout(async () => {
+      if ((lobbyUsers.get(gone.id) || []).length || (current && current.id === gone.id)) return;
+      const { error } = await sb.from('rooms').delete().eq('id', gone.id);
+      if (!error) { rooms = rooms.filter((r) => r.id !== gone.id); renderRooms(); }
+    }, 4000);
+  }
 }
 
 /* ---------- Katılımcı kartları ---------- */
@@ -1357,7 +1366,7 @@ $('#btnDeafen').onclick = () => {
 };
 
 /* ============================================================
-   Ekran paylaşımı: otomatik kalite (çözünürlük seçimi yok)
+   Ekran paylaşımı: çözünürlük seçimi (480p · 720p · 1080p)
    Hangi ekranın/pencerenin/sekmenin paylaşılacağını tarayıcının kendi
    penceresi sorar (Tüm ekran · Pencere · Sekme).
    ============================================================ */
@@ -1368,6 +1377,21 @@ if (!canShare) $('#btnShare').hidden = true;
 const isAdmin = () => !!(myProfile && myProfile.is_admin);
 const shareAllowed = () => siteSettings.share_enabled !== false || isAdmin();
 const maxRes = () => Number(siteSettings.max_share_res || 1080);
+let shareRes = 1080;                                      // yayında seçilen çözünürlük (480 / 720 / 1080)
+const resCap = (r) => Math.min(maxRes(), Number(r) || 1080);
+const resW = (h) => Math.round((h * 16) / 9);
+/* Çözünürlük seçeneklerini hazırla: yönetici tavanını aşanlar kapalı, kayıtlı seçim işaretli */
+function prepResRadios(name) {
+  const radios = [...document.querySelectorAll(`input[name="${name}"]`)];
+  const saved = resCap(settings.shareRes);
+  let pick = null;
+  radios.forEach((r) => {
+    r.disabled = Number(r.value) > maxRes();
+    if (!r.disabled && Number(r.value) <= saved) pick = r;
+  });
+  if (!pick) pick = radios.find((r) => !r.disabled) || radios[0];
+  if (pick) pick.checked = true;
+}
 
 /* Herkes aynı anda yayın açabilir. Her yayıncı, yalnızca onu İZLEYEN kişilere veri gönderir
    (izleyici "İzle" deyince 'watch' sinyali gider). Böylece 5 kişi yayın açsa bile kimse
@@ -1380,7 +1404,7 @@ async function applyVideoParams(peer) {
   const fps = motion ? 60 : 30;
   const st = (track.getSettings && track.getSettings()) || {};
   const srcW = st.width || 1920, srcH = st.height || 1080;
-  const capH = maxRes();                                   // yönetici tavanı (yoksa 1080)
+  const capH = resCap(shareRes);                           // seçilen çözünürlük (yönetici tavanını aşamaz)
   const scale = srcH > capH ? srcH / capH : 1;
   // Hedef bitrate ekran boyutuna ve kare hızına göre otomatik; ağ yetmezse tarayıcı kendisi düşürür
   const base = ((srcW / scale) * (srcH / scale) * fps * (motion ? 0.085 : 0.12)) / 1000;
@@ -1428,16 +1452,16 @@ function preferLowLatencyCodec(tr) {
 }
 function pushPresence() { if (voiceCh) voiceCh.track(meta()); }
 
-async function startShare(focus, withAudio, surface = 'monitor', to = null) {
+async function startShare(focus, withAudio, surface = 'monitor', to = null, res = 1080) {
   if (!current || !localStream) return;
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
   const motion = focus !== 'detail';
   const fps = motion ? 60 : 30;
-  const capH = maxRes();
+  const capH = resCap(res);
   let stream;
   const vid = {
-    width: { ideal: Math.round((capH * 16) / 9) }, height: { ideal: capH },
+    width: { ideal: resW(capH) }, height: { ideal: capH },
     frameRate: { ideal: fps, max: fps },
     cursor: 'always',                 // imleç görüntünün içinde gider (hareket akıcı görünür)
   };
@@ -1469,6 +1493,7 @@ async function startShare(focus, withAudio, surface = 'monitor', to = null) {
   if (screenStream) stopShare(false);
   screenStream = stream;
   shareTo = to;
+  shareRes = capH; settings.shareRes = capH;
   settings.shareFocus = motion ? 'motion' : 'detail'; settings.shareSurface = surface; settings.shareAudio = !!withAudio; saveSettings();
   const track = stream.getVideoTracks()[0];
   try { track.contentHint = motion ? 'motion' : 'detail'; } catch { /* yoksay */ }
@@ -1530,7 +1555,7 @@ function renderShares() {
   if (mine) {                                        // kendi yayınımız: bilgi çubuğu
     const viewers = [...peers.values()].filter((p) => p.watching).length;
     const bar = el('div', 'share-self');
-    const info = el('span', null, `${shareTo ? `Ekranını yalnızca ${whisperName(shareTo)} ile paylaşıyorsun` : 'Ekranını paylaşıyorsun'} · otomatik kalite · ${settings.shareFocus === 'detail' ? 'netlik' : 'akıcılık'} · ${viewers} izleyici`);
+    const info = el('span', null, `${shareTo ? `Ekranını yalnızca ${whisperName(shareTo)} ile paylaşıyorsun` : 'Ekranını paylaşıyorsun'} · ${shareRes}p · ${settings.shareFocus === 'detail' ? 'netlik' : 'akıcılık'} · ${viewers} izleyici`);
     const live2 = el('small', 'share-stat'); live2.dataset.selfstat = '1';
     info.append(document.createElement('br'), live2);
     const stop = el('button', 'btn btn-ghost', 'Durdur');
@@ -1548,7 +1573,11 @@ function renderShares() {
       const pc2 = el('figure', 'share');
       const hide = el('button', 'btn btn-ghost btn-xs', 'Gizle'); hide.type = 'button';
       hide.onclick = () => { settings.sharePreview = false; saveSettings(); renderShares(); };
-      const ctl = el('div', 'share-ctrl'); ctl.append(hide);
+      const ctl = el('div', 'share-ctrl');
+      const pfs = el('button', 'icon-btn'); pfs.type = 'button'; pfs.title = 'Tam ekran'; pfs.setAttribute('aria-label', 'Tam ekran');
+      pfs.innerHTML = svg('expand');
+      pfs.onclick = () => { if (selfPreview.requestFullscreen) selfPreview.requestFullscreen().catch(() => {}); };
+      ctl.append(hide, pfs);
       pc2.append(selfPreview, ctl, el('figcaption', 'share-cap', 'Senin yayının (önizleme)'));
       box.append(pc2);
     }
@@ -1650,6 +1679,7 @@ $('#btnShare').onclick = (ev) => {
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
   document.querySelector(`input[name="focus"][value="${settings.shareFocus === 'detail' ? 'detail' : 'motion'}"]`).checked = true;
   $('#shareAudio').checked = !!settings.shareAudio;
+  prepResRadios('res');
   const sf = document.querySelector(`input[name="surface"][value="${settings.shareSurface || 'monitor'}"]`);
   if (sf) sf.checked = true;
   $('#shareDlg h2').textContent = pendingShareTo ? `Özel ekran paylaş · ${whisperName(pendingShareTo)}` : 'Ekran paylaş';
@@ -1658,8 +1688,9 @@ $('#btnShare').onclick = (ev) => {
 $('#shareForm').addEventListener('submit', () => {
   const focus = document.querySelector('input[name="focus"]:checked').value;
   const surface = document.querySelector('input[name="surface"]:checked').value;
+  const res = Number(document.querySelector('input[name="res"]:checked').value);
   const to = pendingShareTo; pendingShareTo = null;
-  startShare(focus, $('#shareAudio').checked, surface, to);
+  startShare(focus, $('#shareAudio').checked, surface, to, res);
 });
 shareDlg.addEventListener('close', () => { pendingShareTo = null; });
 function startPrivateShare(id) {
@@ -2555,6 +2586,11 @@ async function onDmRow(m) {
   }
   if (m.receiver === me.uid && m.kind === 'invite') {
     const inv = parseInvite(m);
+    if (inv.auto && call && call.peer === m.sender) {          // aramadaki kişi grup aramasına çevirdi → otomatik geç
+      toast(`${uname(other)} aramayı grup aramasına çevirdi.`);
+      (async () => { await endCall('ended', true); await joinInvited(inv); })();
+      return;
+    }
     showRoomInviteCard(uname(other), inv);
     blip([740, 988, 1175], 0.14);
     osNotify(`${uname(other)} seni sesli odaya çağırıyor`, inv.name || 'Oda', 'inv-' + other, () => joinInvited(inv));
@@ -2650,6 +2686,9 @@ function paintCall() {
     $('#callBarAvatar').replaceChildren(avatarEl(c.name, 'avatar'));
     $('#cwAvatar').replaceChildren(avatarEl(c.name, 'avatar'));
     $('#cwBig').replaceChildren(avatarEl(c.name, 'avatar'));
+    $('#cwBigName').textContent = c.name;
+    $('#cwMeBig').replaceChildren(avatarEl(me.name, 'avatar'));
+    $('#cwMeName').textContent = `${me.name} (sen)`;
     $('#cwName').textContent = c.name;
     $('#callBarName').textContent = c.name;
   }
@@ -2667,10 +2706,11 @@ function paintCall() {
   sh.setAttribute('aria-label', c.sharing ? 'Paylaşımı durdur' : 'Ekran paylaş');
   sh.title = c.sharing ? 'Paylaşımı durdur' : 'Ekran paylaş';
   $('#cwVideo').hidden = !c.remoteShare;
-  $('#cwTools').hidden = !c.remoteShare;
+  { const tg = $('#cwNameTag'); tg.hidden = !c.remoteShare; tg.textContent = `${c.name} · ekran`; }
+  $('#cwTools').hidden = !(c.remoteShare || c.sharing);
   $('#cwEmpty').hidden = !!c.remoteShare;
   $('#cwHint').textContent = c.sharing
-    ? `Ekranını ${c.name} ile paylaşıyorsun.`
+    ? `Ekranını ${c.name} ile paylaşıyorsun (${c.shareRes || 1080}p).`
     : 'Henüz ekran paylaşımı yok. Aşağıdaki düğmeyle ekranını bu kişiye gönderebilirsin.';
   const self = $('#cwSelf'), sv = $('#cwSelfVideo');
   self.hidden = !c.sharing;
@@ -2735,7 +2775,7 @@ $('#cwHang').onclick = () => endCall('ended');
 $('#cwMin').onclick = () => { if (call) { call.winOpen = false; paintCall(); } };
 $('#callOpen').onclick = () => { if (call) { call.winOpen = true; paintCall(); } };
 $('#cwShare').onclick = () => { if (!call) return; if (call.sharing) stopCallShare(); else startCallShare(); };
-$('#cwFull').onclick = () => { const v = $('#cwStage'); if (document.fullscreenElement) document.exitFullscreen(); else if (v.requestFullscreen) v.requestFullscreen().catch(() => {}); };
+$('#cwFull').onclick = () => { const v = $('#cwStage'); if (!document.fullscreenElement) v.classList.toggle('no-remote', !(call && call.remoteShare)); if (document.fullscreenElement) document.exitFullscreen(); else if (v.requestFullscreen) v.requestFullscreen().catch(() => {}); };
 $('#cwVol').addEventListener('input', (e) => { $('#cwVideo').volume = Number(e.target.value) / 100; });
 $('#cwStage').addEventListener('dblclick', () => $('#cwFull').click());
 
@@ -2856,17 +2896,19 @@ function startCallShare() {
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
   $('#callShareAudio').checked = !!settings.shareAudio;
+  prepResRadios('cres');
   callShareDlg.showModal();
 }
 $('#callShareForm').addEventListener('submit', () => {
   const surface = (new FormData($('#callShareForm')).get('csurface')) || 'monitor';
-  doCallShare(surface, $('#callShareAudio').checked);
+  const res = Number((new FormData($('#callShareForm')).get('cres')) || 1080);
+  doCallShare(surface, $('#callShareAudio').checked, res);
 });
-async function doCallShare(surface, withAudio) {
+async function doCallShare(surface, withAudio, res = 1080) {
   const c = call;
   if (!c || !c.pc) return;
-  const capH = maxRes();
-  const vid = { width: { ideal: Math.round((capH * 16) / 9) }, height: { ideal: capH }, frameRate: { ideal: 30, max: 60 }, cursor: 'always' };
+  const capH = resCap(res);
+  const vid = { width: { ideal: resW(capH) }, height: { ideal: capH }, frameRate: { ideal: 30, max: 60 }, cursor: 'always' };
   const aud = withAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true } : false;
   let stream;
   const attempts = [
@@ -2882,8 +2924,8 @@ async function doCallShare(surface, withAudio) {
   if (call !== c || !c.pc) { stream.getTracks().forEach((t) => t.stop()); return; }
   if (withAudio && !stream.getAudioTracks().length) toast('Ses paylaşılamadı. Seçim penceresinde “Sistem sesini / sekme sesini paylaş” kutusunu işaretle (Chrome, Edge).');
   stopCallShare();
-  settings.shareSurface = surface; settings.shareAudio = !!withAudio; saveSettings();
-  c.shareStream = stream; c.sharing = true;
+  settings.shareSurface = surface; settings.shareAudio = !!withAudio; settings.shareRes = capH; saveSettings();
+  c.shareStream = stream; c.shareRes = capH; c.sharing = true;
   const vt = stream.getVideoTracks()[0];
   try { vt.contentHint = 'motion'; } catch { /* yoksay */ }
   try { const at = stream.getAudioTracks()[0]; if (at) at.contentHint = 'music'; } catch { /* yoksay */ }
@@ -2909,7 +2951,10 @@ async function boostCallShare(c) {
     try {
       const p = s.getParameters();
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-      p.encodings[0].maxBitrate = 6000000;
+      const capH = c.shareRes || 1080;
+      const srcH = (s.track.getSettings && s.track.getSettings().height) || capH;
+      p.encodings[0].scaleResolutionDownBy = srcH > capH ? srcH / capH : 1;
+      p.encodings[0].maxBitrate = capH <= 480 ? 1200000 : capH <= 720 ? 3000000 : 6000000;
       p.degradationPreference = 'maintain-framerate';
       await s.setParameters(p);
     } catch { /* yoksay */ }
@@ -3078,10 +3123,92 @@ function showRoomInviteCard(from, inv) {
   document.body.append(card);
   setTimeout(() => card.remove(), 45000);
 }
-function joinInvited(inv) {
-  const r = rooms.find((x) => x.id === inv.room);
+async function joinInvited(inv) {
+  let r = rooms.find((x) => x.id === inv.room);
+  if (!r) {
+    const { data } = await sb.from('rooms').select('*').eq('id', inv.room).maybeSingle();
+    if (data) { rooms.push(data); renderRooms(); r = data; }
+  }
   if (!r) return toast('Bu oda artık yok.', true);
   if (current && current.id === r.id) return toast('Zaten bu odadasın.');
   setSideTab('rooms');
   joinRoom(r);
 }
+
+
+/* ============================================================
+   Aramaya davet: (1) grup aramasına çevir (6 kişiye kadar)  (2) yalnızca oda daveti
+   ============================================================ */
+const callInviteDlg = document.getElementById('callInviteDlg');
+let ciTimer = null;
+function openCallInvite() {
+  if (!call || call.phase !== 'live') return toast('Görüşme bağlanınca davet edebilirsin.', true);
+  $('#ciSearch').value = '';
+  const sel = $('#ciRoom'); sel.replaceChildren();
+  for (const r of rooms) {
+    if (/^Arama · /.test(r.name)) continue;
+    const o = document.createElement('option');
+    o.value = r.id; o.textContent = `${r.name} (${(lobbyUsers.get(r.id) || []).length}/${r.max_users})`;
+    sel.append(o);
+  }
+  callInviteDlg.showModal();
+  paintCallInvite();
+}
+async function paintCallInvite() {
+  const box = $('#ciList');
+  const token = (box._tok = (box._tok || 0) + 1);
+  const rows = (await memberList('online', $('#ciSearch').value.trim())).filter((r) => !call || r.id !== call.peer);
+  if (box._tok !== token) return;
+  box.replaceChildren();
+  if (!rows.length) { box.append(el('p', 'hint', 'Şu an çevrimiçi başka üye yok.')); return; }
+  for (const r of rows) {
+    const name = r.username || 'Misafir';
+    const row = el('div', 'mem-row');
+    const text = el('div', 'conv-text');
+    text.append(el('strong', null, name), el('span', 'conv-prev', 'Çevrimiçi'));
+    const acts = el('div', 'mem-acts');
+    const add = el('button', 'btn btn-primary btn-xs mem-btn', 'Aramaya ekle'); add.type = 'button';
+    add.onclick = () => addToCall(r.id, name, add);
+    const inv = el('button', 'btn btn-ghost btn-xs mem-btn', 'Odaya davet'); inv.type = 'button';
+    inv.disabled = !$('#ciRoom').options.length;
+    inv.onclick = async () => {
+      const room = rooms.find((x) => x.id === $('#ciRoom').value);
+      if (!room) return;
+      inv.disabled = true;
+      const body = JSON.stringify({ room: room.id, name: room.name });
+      const { data, error } = await sb.from('dms').insert({ receiver: r.id, body, kind: 'invite' }).select().single();
+      if (error) { inv.disabled = false; return toast('Davet gönderilemedi.', true); }
+      toast(`${name} “${room.name}” odasına davet edildi.`);
+      inv.textContent = 'Davet gitti';
+      onDmRow(data);
+    };
+    acts.append(add, inv);
+    const w = el('div', 'av-wrap'); w.append(avatarEl(name)); w.append(el('i', 'dot'));
+    row.append(w, text, acts);
+    box.append(row);
+  }
+}
+async function addToCall(uid, name, btn) {
+  const c = call;
+  if (!c || c.phase !== 'live') return;
+  if (!onlineUids.has(uid)) return toast(`${name} şu an çevrimdışı.`, true);
+  btn.disabled = true;
+  const { data: room, error } = await sb.from('rooms').insert({ name: `Arama · ${me.name}`.slice(0, 40), max_users: 6 }).select().single();
+  if (error || !room) { btn.disabled = false; return toast('Grup araması açılamadı: ' + ((error && error.message) || ''), true); }
+  const mk = (to, auto) => ({ receiver: to, kind: 'invite', body: JSON.stringify({ room: room.id, name: room.name, ...(auto ? { auto: true } : {}) }) });
+  const { data: sent, error: e2 } = await sb.from('dms').insert([mk(c.peer, true), mk(uid, false)]).select();
+  if (e2) {
+    btn.disabled = false;
+    sb.from('rooms').delete().eq('id', room.id).then(() => {}, () => {});
+    return toast('Davet gönderilemedi.', true);
+  }
+  if (!rooms.some((r) => r.id === room.id)) rooms.push(room);
+  renderRooms();
+  (sent || []).forEach((m) => onDmRow(m));
+  callInviteDlg.close();
+  toast(`${name} davet edildi. Arama 6 kişilik grup aramasına geçiyor…`);
+  await endCall('ended');
+  joinRoom(room);
+}
+$('#cwInvite').onclick = openCallInvite;
+$('#ciSearch').addEventListener('input', () => { clearTimeout(ciTimer); ciTimer = setTimeout(paintCallInvite, 180); });

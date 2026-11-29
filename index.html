@@ -6,6 +6,12 @@
   <title>Yankı · sesli sohbet</title>
   <meta name="description" content="Oda aç, arkadaşların girsin, konuşun. Kaliteli ses ve yazılı sohbet.">
   <meta name="theme-color" content="#140F2B">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Yankı">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23140F2B'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23FFC247'/%3E%3Ccircle cx='16' cy='16' r='8.5' fill='none' stroke='%238A7CFF' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%238A7CFF' stroke-opacity='.45' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -239,8 +245,12 @@
     </header>
     <div id="cwStage" class="cw-stage">
       <video id="cwVideo" autoplay playsinline hidden></video>
+      <span id="cwNameTag" class="cw-tag" hidden></span>
       <div id="cwEmpty" class="cw-empty">
-        <div id="cwBig"></div>
+        <div class="cw-people">
+          <div class="cw-person"><div id="cwBig"></div><strong id="cwBigName"></strong></div>
+          <div class="cw-person"><div id="cwMeBig"></div><strong id="cwMeName"></strong></div>
+        </div>
         <p id="cwHint">Henüz ekran paylaşımı yok. Aşağıdaki düğmeyle ekranını bu kişiye gönderebilirsin.</p>
       </div>
       <div id="cwTools" class="cw-tools" hidden>
@@ -252,6 +262,7 @@
     <div class="cw-dock dock" role="toolbar" aria-label="Görüşme kontrolleri">
       <button id="cwMute" class="dock-btn" type="button" aria-label="Mikrofonu kapat" title="Mikrofon"><span data-icon="mic"></span></button>
       <button id="cwShare" class="dock-btn" type="button" aria-label="Ekran paylaş" title="Ekran paylaş"><span data-icon="screen"></span></button>
+      <button id="cwInvite" class="dock-btn" type="button" aria-label="Aramaya davet et" title="Aramaya davet et"><span data-icon="userplus"></span></button>
       <span class="dock-sep" aria-hidden="true"></span>
       <button id="cwHang" class="dock-btn dock-leave" type="button" aria-label="Aramayı bitir"><span data-icon="hangup"></span><em>Bitir</em></button>
     </div>
@@ -265,8 +276,14 @@
       <fieldset class="modes">
         <legend>Ne paylaşacaksın?</legend>
         <label class="mode"><input type="radio" name="csurface" value="monitor" checked><span><strong>Tüm ekran</strong><small>Oyun sesini de göndermek için bunu seç ve sistem sesi kutusunu işaretle.</small></span></label>
-        <label class="mode"><input type="radio" name="csurface" value="window"><span><strong>Uygulama penceresi</strong><small>Tek bir program ya da oyun penceresi.</small></span></label>
+        <label class="mode"><input type="radio" name="csurface" value="window"><span><strong>Oyun / uygulama penceresi</strong><small>Açık oyunlar ve programlar listelenir. Oyun çıkmazsa oyunu "Pencereli tam ekran" yap ya da "Tüm ekran"ı seç.</small></span></label>
         <label class="mode"><input type="radio" name="csurface" value="browser"><span><strong>Tarayıcı sekmesi</strong><small>Sekme sesi de gider.</small></span></label>
+      </fieldset>
+      <fieldset class="modes res-modes">
+        <legend>Çözünürlük</legend>
+        <label class="mode"><input type="radio" name="cres" value="480"><span><strong>480p</strong><small>Yavaş internet için. En az veri kullanır.</small></span></label>
+        <label class="mode"><input type="radio" name="cres" value="720"><span><strong>720p HD</strong><small>Dengeli kalite.</small></span></label>
+        <label class="mode"><input type="radio" name="cres" value="1080" checked><span><strong>1080p Full HD</strong><small>En net görüntü. Hızlı internet gerekir.</small></span></label>
       </fieldset>
       <label class="check-line"><input type="checkbox" id="callShareAudio"> <span>Ekran / sekme sesini de paylaş <small>(Chrome, Edge)</small></span></label>
       <div class="dlg-actions">
@@ -283,6 +300,18 @@
       <p class="hint">Çevrimiçi üyelerden birini seç. Davet, özel mesaj olarak gider ve “Katıl” düğmesiyle odana girer.</p>
       <label class="field"><span>Üye ara</span><input id="invSearch" type="search" maxlength="30" placeholder="Kullanıcı adı yaz" autocomplete="off"></label>
       <div id="invList" class="dm-results mem-list-dlg"></div>
+      <div class="dlg-actions"><button type="button" class="btn btn-ghost" data-close>Kapat</button></div>
+    </div>
+  </dialog>
+
+  <!-- ===== Aramaya davet ===== -->
+  <dialog id="callInviteDlg" class="dlg dlg-wide">
+    <div class="form">
+      <h2>Aramaya davet et</h2>
+      <p class="hint"><strong>Aramaya ekle:</strong> görüşme 6 kişiye kadar bir grup aramasına dönüşür; sen, karşındaki kişi ve davetli aynı yerde buluşur. <strong>Odaya davet:</strong> arama olduğu gibi sürer, davetliye seçtiğin sesli oda için davet gider.</p>
+      <label class="field"><span>Odaya davet için oda</span><select id="ciRoom"></select></label>
+      <label class="field"><span>Üye ara</span><input id="ciSearch" type="search" maxlength="30" placeholder="Kullanıcı adı yaz" autocomplete="off"></label>
+      <div id="ciList" class="dm-results mem-list-dlg"></div>
       <div class="dlg-actions"><button type="button" class="btn btn-ghost" data-close>Kapat</button></div>
     </div>
   </dialog>
@@ -315,7 +344,7 @@
   <dialog id="shareDlg" class="dlg">
     <form id="shareForm" method="dialog" class="form">
       <h2>Ekran paylaş</h2>
-      <p class="hint">Çözünürlük seçmene gerek yok. Yayın, ekranının gerçek boyutunda (en fazla 1080p · 60 fps) başlar; internet hızına göre kalite kendiliğinden ayarlanır, hiçbir zaman gecikme birikmez.</p>
+      <p class="hint">Yayın çözünürlüğünü aşağıdan seç (480p · 720p HD · 1080p Full HD). İnternet yavaşlarsa kalite kendiliğinden düşer, gecikme birikmez.</p>
       <fieldset class="modes">
         <legend>Ne paylaşacaksın?</legend>
         <label class="mode">
@@ -330,6 +359,12 @@
           <input type="radio" name="surface" value="browser">
           <span><strong>Tarayıcı sekmesi</strong><small>Sadece tarayıcıda açık bir sekme. Sekme sesi de gider.</small></span>
         </label>
+      </fieldset>
+      <fieldset class="modes res-modes">
+        <legend>Çözünürlük</legend>
+        <label class="mode"><input type="radio" name="res" value="480"><span><strong>480p</strong><small>Yavaş internet için. En az veri kullanır.</small></span></label>
+        <label class="mode"><input type="radio" name="res" value="720"><span><strong>720p HD</strong><small>Dengeli kalite.</small></span></label>
+        <label class="mode"><input type="radio" name="res" value="1080" checked><span><strong>1080p Full HD</strong><small>En net görüntü. Hızlı internet gerekir.</small></span></label>
       </fieldset>
       <fieldset class="modes">
         <legend>Yayın önceliği</legend>
@@ -464,6 +499,22 @@
     }, 5000);
   })();
 </script>
+  <button id="installApp" class="btn btn-primary install-app" type="button" hidden>Uygulamayı yükle</button>
+  <script>
+    /* Uygulama olarak yükle (PWA) */
+    if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+    var deferredInstall = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault(); deferredInstall = e;
+      var b = document.getElementById('installApp'); if (b) b.hidden = false;
+    });
+    document.getElementById('installApp').addEventListener('click', function () {
+      if (!deferredInstall) return;
+      deferredInstall.prompt();
+      deferredInstall.userChoice.finally(function () { deferredInstall = null; document.getElementById('installApp').hidden = true; });
+    });
+    window.addEventListener('appinstalled', function () { var b = document.getElementById('installApp'); if (b) b.hidden = true; });
+  </script>
   <script type="module" src="app.js?v=26"></script>
 </body>
 </html>
