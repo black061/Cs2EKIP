@@ -95,6 +95,8 @@ const settings = Object.assign(
   savedSettings,
 );
 const saveSettings = () => localStorage.setItem('yanki-settings', JSON.stringify(settings));
+// v3: gürültü kapısı eski varsayılanda (90) kısık konuşmayı ve cümle sonlarını kesiyordu → bir kereliğine düşür
+if (!settings.v3) { settings.level = Math.min(Number(settings.level ?? 90), 40); settings.v3 = true; try { saveSettings(); } catch { /* yoksay */ } }
 
 /* ---------- Durum ---------- */
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -125,6 +127,15 @@ let screenStream = null;           // kendi ekran paylaşımımız
 const shareEls = new Map();        // katılımcı -> <video>
 const watching = new Set();        // izlediğim yayınların sahipleri (tab)
 let focusId = null;                // büyütülen yayın
+const localMuted = new Set();      // yalnızca benim tarafımda susturduğum kişiler (tab)
+let whisperWith = null;            // özel aramadaki kişi (tab)
+let whisperCalling = null;         // aradığım, henüz cevap vermeyen kişi
+let shareTo = null;                // özel ekran paylaşımının hedefi (tab); null = herkese açık
+let pendingShareTo = null;
+const redoCount = new Map();       // bağlantı yenileme denemeleri
+const missingSince = new Map();    // bağlantısı hiç kurulmayan katılımcılar
+const hearMuted = (id) => deafened || localMuted.has(id) || (!!whisperWith && whisperWith !== id);
+const shareOk = (id) => !shareTo || shareTo === id;
 let myProfile = null;              // { is_admin, banned, roles: {name,color,perms,position} }
 let myPerms = new Set(['share']);
 let siteSettings = {};
@@ -714,6 +725,7 @@ function processMic(raw) {
   }, 10);
 
   const out = dest.stream;
+  out._rawTrack = raw.getAudioTracks()[0];
   try { out.getAudioTracks()[0].contentHint = 'speech'; } catch { /* yoksay */ }
   out._update = () => {                         // ayar değişince bağlantıyı yenilemeden uygula
     tune();
@@ -746,7 +758,7 @@ function tuneOpus(sdp) {
   return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:10\r\na=maxptime:20`);
 }
 function tuneVideo(sdp) {
-  const start = 'x-google-start-bitrate=4000;x-google-min-bitrate=1500;x-google-max-bitrate=16000';
+  const start = 'x-google-start-bitrate=1800;x-google-min-bitrate=300;x-google-max-bitrate=12000';
   const re = /a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\/90000/g;
   const pts = [];
   let m;
@@ -792,13 +804,13 @@ function createPeer(id, offerer = true) {
   const pc = new RTCPeerConnection({ iceServers: ICE_LIST, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4 });
   const audio = new Audio();
   audio.autoplay = true;
-  audio.muted = deafened;
+  audio.muted = hearMuted(id);
   audio.volume = peerVol(id);
   if (settings.speakerId && audio.setSinkId) audio.setSinkId(settings.speakerId).catch(() => {});
   $('#audioSink').append(audio);
 
-  const peer = { id, pc, audio, state: 'new', pending: [], remoteSet: false, watching: false, sAudio: null };
-  for (const t of localStream.getAudioTracks()) pc.addTrack(t, localStream);
+  const peer = { id, pc, audio, state: 'new', pending: [], remoteSet: false, watching: false, sAudio: null, mic: null, micTrack: null, created: Date.now() };
+  for (const t of localStream.getAudioTracks()) { peer.mic = pc.addTrack(t, localStream); peer.micTrack = t; }
   // Ekran paylaşımı için baştan bir ses + video kanalı açık tutulur; yeniden pazarlık gerekmez
   // Not: Tarayıcı, cevaplayan tarafın addTransceiver ile açtığı kanalları teklifle eşleştirmez.
   // Bu yüzden kanalları yalnızca teklifi başlatan taraf açar; cevaplayan taraf teklif geldikten
@@ -814,7 +826,15 @@ function createPeer(id, offerer = true) {
   }
   peer.videoStream = null;
 
-  pc.onicecandidate = (e) => { if (e.candidate) signal(id, 'ice', e.candidate.toJSON()); };
+  peer.cands = new Set();
+  pc.onicecandidate = (e) => {
+    if (!e.candidate) return;
+    peer.cands.add(e.candidate.type || 'host');
+    signal(id, 'ice', e.candidate.toJSON());
+  };
+  pc.onicecandidateerror = (e) => {
+    if (e.errorCode >= 300) { peer.iceErr = `${e.errorCode} ${String(e.url || '').replace(/\?.*/, '')}`; console.warn('[yanki] ICE sunucu hatası', e.errorCode, e.errorText, e.url); if (current) renderGrid(); }
+  };
   pc.ontrack = (e) => {
     if (e.track.kind === 'video') {
       peer.videoStream = new MediaStream([e.track]);
@@ -847,20 +867,21 @@ function createPeer(id, offerer = true) {
     peer.state = pc.connectionState;
     console.info('[yanki] bağlantı', id.slice(0, 6), peer.state);
     if (peer.state === 'connected') {
+      clearTimeout(peer.dcTimer); redoCount.delete(id); missingSince.delete(id);
       tuneSenders(pc);
       if (screenStream) applyVideoParams(peer);
       if (watching.has(id)) signal(id, 'watch', { on: true });   // yeniden bağlanınca izlemeye devam
     }
-    if ((peer.state === 'failed' || peer.state === 'closed') && peers.get(id) === peer) {
-      closePeer(id);
-      setTimeout(() => {
-        if (current && participants.has(id) && !peers.has(id) && me.tab > id) startCall(id);
-      }, 1500);
+    if (peer.state === 'disconnected') {
+      clearTimeout(peer.dcTimer);
+      peer.dcTimer = setTimeout(() => { if (peers.get(id) === peer && peer.pc.connectionState !== 'connected') redoPeer(id, peer); }, 6000);
     }
+    if ((peer.state === 'failed' || peer.state === 'closed') && peers.get(id) === peer) redoPeer(id, peer);
     if (current) renderGrid();
   };
   peers.set(id, peer);
   if (screenStream) attachVideo(peer);
+  applyAudioGate(peer);
   return peer;
 }
 
@@ -877,8 +898,20 @@ function paintPing(id, p) {
   n.dataset.q = p.rtt == null ? '' : p.rtt <= 60 && !p.relay ? 'good' : p.rtt <= 130 ? 'mid' : 'bad';
 }
 async function pollStats() {
+  if (current) {
+    for (const id of participants.keys()) {          // hiç bağlantısı olmayan katılımcı (kayıp teklif) → yeniden dene
+      if (id === me.tab || peers.has(id)) { missingSince.delete(id); continue; }
+      const t0 = missingSince.get(id) || Date.now();
+      missingSince.set(id, t0);
+      if (Date.now() - t0 > 8000) { missingSince.set(id, Date.now()); if (me.tab > id) startCall(id); else signal(id, 'redo', {}); }
+    }
+  }
   for (const [id, p] of peers) {
-    if (p.state !== 'connected') continue;
+    if (p.state !== 'connected') {                   // uzun süre bağlanamayan bağlantıyı baştan kur
+      const n = redoCount.get(id) || 0;
+      if (Date.now() - p.created > 18000 && n < 4) { redoCount.set(id, n + 1); redoPeer(id, p); }
+      continue;
+    }
     try {
       const rep = await p.pc.getStats();
       let pair = null;
@@ -891,15 +924,19 @@ async function pollStats() {
         if (r.type === 'outbound-rtp' && (r.kind || r.mediaType) === 'video' && r.bytesSent > 0) p.vout = { w: r.frameWidth, h: r.frameHeight, fps: r.framesPerSecond };
       });
       if (pair && pair.currentRoundTripTime != null) {
-        p.rtt = Math.round(pair.currentRoundTripTime * 1000);
+        const rawRtt = pair.currentRoundTripTime * 1000;
+        p.rttMin = p.rttMin == null ? rawRtt : Math.min(rawRtt, p.rttMin + 0.5);   // taban gecikme
+        p.rttEma = p.rttEma == null ? rawRtt : p.rttEma * 0.6 + rawRtt * 0.4;      // zıplamayı yumuşat
+        p.rtt = Math.round(p.rttEma);
         const lc = locals.get(pair.localCandidateId);
         p.relay = !!(lc && lc.candidateType === 'relay');
       }
       if (screenStream && p.watching && p.vloss != null) {
         const sc = p.brScale || 1;
         let ns = sc;
-        if (p.vloss > 0.02 || (p.rtt != null && p.rtt > 250)) { ns = Math.max(0.35, sc * 0.75); p.calm = 0; }
-        else if (p.vloss < 0.005 && (p.calm = (p.calm || 0) + 1) >= 3) { ns = Math.min(1, sc * 1.12); p.calm = 0; }
+        const bloat = p.rtt != null && p.rttMin != null && p.rtt > p.rttMin + 45;   // yükleme hattı doldu: ping şişiyor
+        if (p.vloss > 0.02 || bloat || (p.rtt != null && p.rtt > 200)) { ns = Math.max(0.2, sc * 0.8); p.calm = 0; }
+        else if (p.vloss < 0.005 && (p.calm = (p.calm || 0) + 1) >= 4) { ns = Math.min(1, sc * 1.08); p.calm = 0; }
         if (Math.abs(ns - sc) > 0.01) { p.brScale = ns; applyVideoParams(p); }
       }
       paintPing(id, p);
@@ -913,10 +950,62 @@ function setReceiverDelay(r) {
   try { r.playoutDelayHint = jitterMs() / 1000; } catch { /* yoksay */ }
 }
 
+/* Bağlantıyı yeniden kur. Teklifi kimliği büyük olan başlatır; küçük taraf büyüğe “yeniden bağlan” der.
+   (Eskiden yalnızca büyük taraf toparlıyordu; küçük taraf koptuğunu görürse ses sonsuza dek giderdi.) */
+function redoPeer(id, peer) {
+  if (peers.get(id) !== peer) return;
+  clearTimeout(peer.dcTimer);
+  closePeer(id);
+  setTimeout(() => {
+    if (!current || !participants.has(id) || peers.has(id)) return;
+    if (me.tab > id) startCall(id); else signal(id, 'redo', {});
+  }, 1200);
+}
+
+/* Mikrofon hangi bağlantıya gidiyor: özel aramada yalnızca karşıdaki kişiye */
+async function applyAudioGate(p) {
+  if (!p.mic || !localStream) return;
+  const t = localStream.getAudioTracks()[0] || null;
+  const want = whisperWith && whisperWith !== p.id ? null : t;
+  if (p.micTrack === want) return;
+  const prev = p.micTrack;
+  p.micTrack = want;
+  try { await p.mic.replaceTrack(want); } catch { p.micTrack = prev; }
+}
+
+/* Mikrofon cihazı koparsa (Bluetooth, USB, uyku) yeniden aç ve bağlantılara tak */
+let micRecovering = false;
+function watchMic(stream) {
+  const rt = stream && (stream._rawTrack || stream.getAudioTracks()[0]);
+  if (rt) rt.onended = () => { if (localStream === stream) recoverMic(); };
+}
+function micCheck() {
+  audioCtx();
+  const rt = localStream && (localStream._rawTrack || localStream.getAudioTracks()[0]);
+  if (rt && rt.readyState === 'ended') recoverMic();
+}
+async function recoverMic() {
+  if (micRecovering || !current) return;
+  micRecovering = true;
+  try {
+    const old = localStream;
+    const fresh = await getMic();
+    localStream = fresh;
+    fresh.getAudioTracks().forEach((t) => (t.enabled = !muted));
+    watchStream(me.tab, fresh);
+    watchMic(fresh);
+    for (const p of peers.values()) { p.micTrack = undefined; await applyAudioGate(p); }
+    if (old) { if (old._cleanup) old._cleanup(); old.getTracks().forEach((t) => t.stop()); }
+    toast('Mikrofon yeniden bağlandı.');
+  } catch { toast('Mikrofona erişilemedi. İzni ve cihazı kontrol et.', true); }
+  finally { micRecovering = false; }
+}
+
 function closePeer(id) {
   const p = peers.get(id);
   if (!p) return;
   peers.delete(id);
+  clearTimeout(p.dcTimer);
   try { p.pc.close(); } catch { /* yoksay */ }
   p.audio.srcObject = null;
   p.audio.remove();
@@ -978,9 +1067,15 @@ async function onSignal({ from, to, kind, data }) {
         await peer.pc.addIceCandidate(data).catch(() => {});
       } else peer.pending.push(data);
     } else if (kind === 'watch') {
-      // Karşı taraf yayınımı izlemeye başladı / bıraktı: izlemeyen kişiye veri göndermiyoruz
+      // Karşı taraf yayınımı izlemeye başladı / bıraktı: izlemeyen (ya da izni olmayan) kişiye veri göndermiyoruz
       const peer = peers.get(from);
-      if (peer) { peer.watching = !!data.on; applyVideoParams(peer); renderShares(); }
+      if (peer) { peer.watching = !!data.on && shareOk(from); applyVideoParams(peer); renderShares(); }
+    } else if (kind === 'redo') {
+      if (me.tab > from) { if (peers.has(from)) closePeer(from); startCall(from); }
+    } else if (kind === 'whisper') {
+      onWhisper(from, data || {});
+    } else if (kind === 'pshare') {
+      toast(`${(data && data.name) || 'Biri'} sana özel ekran paylaşıyor. “Yayını izle” düğmesine bas.`);
     }
   } catch (err) { console.warn('sinyal hatası', kind, err); }
 }
@@ -989,7 +1084,7 @@ async function onSignal({ from, to, kind, data }) {
    Odaya gir / çık
    ============================================================ */
 const meta = () => ({
-  name: me.name, muted, deafened, joinedAt, uid: me.uid, sharing: !!screenStream,
+  name: me.name, muted, deafened, joinedAt, uid: me.uid, sharing: !!screenStream, shareTo, whisper: whisperWith,
   role: myProfile && myProfile.roles ? myProfile.roles.name : null,
   color: myProfile && myProfile.roles ? myProfile.roles.color : null,
   admin: !!(myProfile && myProfile.is_admin),
@@ -1002,6 +1097,7 @@ async function joinRoom(room) {
     if (current) await leaveRoom();
     try {
       localStream = await getMic();
+      watchMic(localStream);
     } catch (err) {
       toast('Mikrofona erişilemedi. Tarayıcıda mikrofon iznini açıp tekrar dene.', true);
       return;
@@ -1061,6 +1157,8 @@ function onSync() {
     return;
   }
   for (const id of [...peers.keys()]) if (!participants.has(id)) closePeer(id);
+  if (whisperWith && !participants.has(whisperWith)) endWhisper(false);
+  if (shareTo && !participants.has(shareTo)) stopShare(true);
   for (const id of [...watching]) if (!participants.has(id)) watching.delete(id);
   // Teklifi her çiftte kimliği büyük olan başlatır; iki taraf aynı anda teklif göndermez
   for (const id of participants.keys()) {
@@ -1073,6 +1171,8 @@ function onSync() {
 async function leaveRoom() {
   if (!current && !voiceCh && !localStream) return;
   stopShare(false);
+  whisperWith = null; whisperCalling = null; closeCallBanner(); paintWhisperBar();
+  redoCount.clear(); missingSince.clear();
   clearInterval(statsTimer); statsTimer = null;
   for (const id of [...peers.keys()]) closePeer(id);
   earlyIce.clear();
@@ -1127,20 +1227,25 @@ function renderGrid() {
       if (m.color) rl.style.setProperty('--role', m.color);
       tile.append(rl);
     }
-    if (id !== me.tab && m.uid && m.uid !== me.uid && !m.admin && (can('kick') || can('mute') || can('ban'))) {
+    if (id !== me.tab) {
       const mb = el('button', 'icon-btn tile-menu');
-      mb.type = 'button'; mb.title = 'Üye işlemleri'; mb.setAttribute('aria-label', `${m.name} için işlemler`);
+      mb.type = 'button'; mb.title = 'Kullanıcı işlemleri'; mb.setAttribute('aria-label', `${m.name} için işlemler`);
       mb.innerHTML = svg('more');
-      mb.onclick = (ev) => { ev.stopPropagation(); openMemberMenu(mb, m); };
+      mb.onclick = (ev) => { ev.stopPropagation(); openUserMenu(id, null, mb); };
       ring.append(mb);
-      tile.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openMemberMenu(null, m, { x: ev.clientX, y: ev.clientY }); });
+      tile.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openUserMenu(id, { x: ev.clientX, y: ev.clientY }); });
     }
+    if (m.whisper) tile.append(el('div', 'tile-whisper', whisperWith === id ? '🔒 seninle özel konuşuyor' : '🔒 özel konuşmada'));
+    if (localMuted.has(id)) tile.append(el('div', 'tile-whisper', 'sesi sende kapalı'));
 
     if (id !== me.tab) {
       const st = peers.get(id) && peers.get(id).state;
       if (st && st !== 'connected') {
         const ice = peers.get(id).pc.iceConnectionState;
-        tile.append(el('div', 'tile-state', ice === 'failed' || st === 'failed' ? 'bağlanamadı · ağ engelliyor (TURN gerekir)' : `bağlanıyor… (${ice})`));
+        const pr = peers.get(id);
+        const relay = pr.cands && pr.cands.has('relay');
+        const why = pr.iceErr ? ` · TURN hatası ${pr.iceErr}` : (pr.cands && pr.cands.size && !relay ? ' · TURN adayı yok' : '');
+        tile.append(el('div', 'tile-state', (ice === 'failed' || st === 'failed' ? 'bağlanamadı' : `bağlanıyor… (${ice})`) + why));
       }
       const pg = el('div', 'tile-ping');
       pg.dataset.ping = id;
@@ -1167,8 +1272,9 @@ function renderGrid() {
 
 /* ---------- Kontrol çubuğu ---------- */
 function applyAudioState() {
+  if (!muted) audioCtx();                               // askıya alınmış ses bağlamı susturmayı kaldırınca sessiz kalmasın
   if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
-  peers.forEach((p) => { p.audio.muted = deafened; if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); });
+  peers.forEach((p) => { p.audio.muted = hearMuted(p.id); if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); applyAudioGate(p); });
   updateDock();
   if (voiceCh) voiceCh.track(meta());
 }
@@ -1194,6 +1300,7 @@ $('#btnMute').onclick = () => {
   muted = !muted;
   if (!muted && deafened) deafened = false;
   applyAudioState();
+  if (!muted) micCheck();
 };
 $('#btnDeafen').onclick = () => {
   deafened = !deafened;
@@ -1229,11 +1336,11 @@ async function applyVideoParams(peer) {
   const scale = srcH > capH ? srcH / capH : 1;
   // Hedef bitrate ekran boyutuna ve kare hızına göre otomatik; ağ yetmezse tarayıcı kendisi düşürür
   const base = ((srcW / scale) * (srcH / scale) * fps * (motion ? 0.085 : 0.12)) / 1000;
-  const kbps = Math.round(Math.min(16000, Math.max(800, base * (peer.brScale || 1))));
+  const kbps = Math.round(Math.min(16000, Math.max(300, base * (peer.brScale || 1))));
   const p = peer.vsender.getParameters();
   if (!p.encodings || !p.encodings.length) p.encodings = [{}];
   const e = p.encodings[0];
-  e.active = !!peer.watching;
+  e.active = !!peer.watching && shareOk(peer.id);
   e.priority = 'high';
   e.networkPriority = 'high';
   e.maxBitrate = kbps * 1000;
@@ -1248,7 +1355,7 @@ async function applyVideoParams(peer) {
   if (as && as.track) {
     const ap = as.getParameters();
     if (!ap.encodings || !ap.encodings.length) ap.encodings = [{}];
-    ap.encodings[0].active = !!peer.watching;
+    ap.encodings[0].active = !!peer.watching && shareOk(peer.id);
     ap.encodings[0].maxBitrate = Number(settings.shareKbps || 128) * 1000;
     ap.encodings[0].priority = 'high';
     try { await as.setParameters(ap); } catch { /* yoksay */ }
@@ -1273,7 +1380,7 @@ function preferLowLatencyCodec(tr) {
 }
 function pushPresence() { if (voiceCh) voiceCh.track(meta()); }
 
-async function startShare(focus, withAudio, surface = 'monitor') {
+async function startShare(focus, withAudio, surface = 'monitor', to = null) {
   if (!current || !localStream) return;
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
   if (!can('share')) return toast('Ekran paylaşma yetkin yok.', true);
@@ -1313,6 +1420,7 @@ async function startShare(focus, withAudio, surface = 'monitor') {
   }
   if (screenStream) stopShare(false);
   screenStream = stream;
+  shareTo = to;
   settings.shareFocus = motion ? 'motion' : 'detail'; settings.shareSurface = surface; settings.shareAudio = !!withAudio; saveSettings();
   const track = stream.getVideoTracks()[0];
   try { track.contentHint = motion ? 'motion' : 'detail'; } catch { /* yoksay */ }
@@ -1320,6 +1428,7 @@ async function startShare(focus, withAudio, surface = 'monitor') {
   track.onended = () => stopShare(true);   // tarayıcının "Paylaşımı durdur" düğmesi
   peers.forEach((p) => attachVideo(p));
   pushPresence();
+  if (to) signal(to, 'pshare', { name: me.name });
   renderShares();
   updateDock();
 }
@@ -1327,6 +1436,7 @@ function stopShare(notify = true) {
   if (!screenStream) return;
   const st = screenStream;
   screenStream = null;
+  shareTo = null;
   if (selfPreview) selfPreview.srcObject = null;
   st.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   peers.forEach((p) => attachVideo(p));
@@ -1347,6 +1457,7 @@ function renderShares() {
   const items = [];
   for (const [id, m] of participants) {
     if (!m.sharing) { watching.delete(id); continue; }
+    if (m.shareTo && m.shareTo !== me.tab && id !== me.tab) { watching.delete(id); continue; }   // başkasına özel yayın
     items.push({ id, m, self: id === me.tab, p: peers.get(id) });
   }
   const live = new Set(items.map((i) => i.id));
@@ -1371,7 +1482,7 @@ function renderShares() {
   if (mine) {                                        // kendi yayınımız: bilgi çubuğu
     const viewers = [...peers.values()].filter((p) => p.watching).length;
     const bar = el('div', 'share-self');
-    const info = el('span', null, `Ekranını paylaşıyorsun · otomatik kalite · ${settings.shareFocus === 'detail' ? 'netlik' : 'akıcılık'} · ${viewers} izleyici`);
+    const info = el('span', null, `${shareTo ? `Ekranını yalnızca ${whisperName(shareTo)} ile paylaşıyorsun` : 'Ekranını paylaşıyorsun'} · otomatik kalite · ${settings.shareFocus === 'detail' ? 'netlik' : 'akıcılık'} · ${viewers} izleyici`);
     const live2 = el('small', 'share-stat'); live2.dataset.selfstat = '1';
     info.append(document.createElement('br'), live2);
     const stop = el('button', 'btn btn-ghost', 'Durdur');
@@ -1483,7 +1594,8 @@ function paintShareStats() {
   }
 }
 
-$('#btnShare').onclick = () => {
+$('#btnShare').onclick = (ev) => {
+  if (ev && ev.isTrusted) pendingShareTo = null;
   if (screenStream) { stopShare(true); return; }
   if (!current) return;
   if (!shareAllowed()) return toast('Ekran paylaşımı şu an yönetici tarafından kapatıldı.', true);
@@ -1492,13 +1604,22 @@ $('#btnShare').onclick = () => {
   $('#shareAudio').checked = !!settings.shareAudio;
   const sf = document.querySelector(`input[name="surface"][value="${settings.shareSurface || 'monitor'}"]`);
   if (sf) sf.checked = true;
+  $('#shareDlg h2').textContent = pendingShareTo ? `Özel ekran paylaş · ${whisperName(pendingShareTo)}` : 'Ekran paylaş';
   shareDlg.showModal();
 };
 $('#shareForm').addEventListener('submit', () => {
   const focus = document.querySelector('input[name="focus"]:checked').value;
   const surface = document.querySelector('input[name="surface"]:checked').value;
-  startShare(focus, $('#shareAudio').checked, surface);
+  const to = pendingShareTo; pendingShareTo = null;
+  startShare(focus, $('#shareAudio').checked, surface, to);
 });
+shareDlg.addEventListener('close', () => { pendingShareTo = null; });
+function startPrivateShare(id) {
+  if (!current) return;
+  if (screenStream) stopShare(true);
+  pendingShareTo = id;
+  $('#btnShare').onclick();
+}
 
 /* ============================================================
    Üye işlemleri (rol yetkilerine göre): sustur · odadan at · banla
@@ -1514,8 +1635,114 @@ async function modAction(target, act, reason) {
   if (error) return toast(error.message || 'İşlem yapılamadı.', true);
   toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.' }[act] || 'Tamam.');
 }
-function openMemberMenu(btn, m, pt) {
+const nameOf = (id) => { const m = participants.get(id); return (m && m.name) || 'Biri'; };
+function whisperName(id) { return nameOf(id); }
+
+function setLocalMute(id, on) {
+  if (on) localMuted.add(id); else localMuted.delete(id);
+  const p = peers.get(id);
+  if (p) p.audio.muted = hearMuted(id);
+  toast(on ? `${nameOf(id)} yalnızca sende susturuldu.` : `${nameOf(id)} için ses açıldı.`);
+  renderGrid();
+}
+
+/* ---------- Özel arama: odadaki iki kişi yalnızca birbirini duyar ---------- */
+function askWhisper(id) {
+  if (!current || id === me.tab) return;
+  if (whisperWith) return toast('Zaten bir özel aramadasın. Önce onu bitir.', true);
+  whisperCalling = id;
+  signal(id, 'whisper', { op: 'ask', name: me.name });
+  toast(`${nameOf(id)} özel aramaya çağrıldı…`);
+  setTimeout(() => { if (whisperCalling === id) { whisperCalling = null; toast(`${nameOf(id)} cevap vermedi.`, true); } }, 30000);
+}
+function onWhisper(from, d) {
+  if (d.op === 'ask') {
+    if (whisperWith) return signal(from, 'whisper', { op: 'busy' });
+    showCallBanner(from, d.name);
+  } else if (d.op === 'accept') {
+    if (whisperCalling === from) startWhisper(from);
+  } else if (d.op === 'decline') {
+    if (whisperCalling === from) { whisperCalling = null; toast(`${nameOf(from)} özel aramayı kabul etmedi.`, true); }
+  } else if (d.op === 'busy') {
+    if (whisperCalling === from) { whisperCalling = null; toast(`${nameOf(from)} şu an başka bir özel aramada.`, true); }
+  } else if (d.op === 'end') {
+    if (whisperWith === from) endWhisper(false, true);
+  }
+}
+function startWhisper(id) {
+  whisperWith = id; whisperCalling = null;
+  closeCallBanner();
+  applyAudioState();
+  paintWhisperBar();
+  renderGrid();
+}
+function endWhisper(notify = true, remote = false) {
+  const id = whisperWith;
+  if (!id) return;
+  whisperWith = null;
+  if (notify) signal(id, 'whisper', { op: 'end' });
+  applyAudioState();
+  paintWhisperBar();
+  renderGrid();
+  if (remote) toast(`${nameOf(id)} özel aramayı bitirdi.`);
+}
+let callBannerEl = null, callBannerTimer = null;
+function closeCallBanner() { clearTimeout(callBannerTimer); if (callBannerEl) { callBannerEl.remove(); callBannerEl = null; } }
+function showCallBanner(from, name) {
+  closeCallBanner();
+  const b = el('div', 'call-banner');
+  b.setAttribute('role', 'alertdialog');
+  b.append(el('strong', null, `${name || 'Biri'} seni özel aramaya çağırıyor`),
+    el('small', null, 'Kabul edersen yalnızca birbirinizi duyarsınız; odadaki diğerleri sizi duymaz.'));
+  const ok = el('button', 'btn btn-primary btn-xs', 'Kabul et'); ok.type = 'button';
+  ok.onclick = () => { signal(from, 'whisper', { op: 'accept' }); startWhisper(from); };
+  const no = el('button', 'btn btn-ghost btn-xs', 'Reddet'); no.type = 'button';
+  no.onclick = () => { signal(from, 'whisper', { op: 'decline' }); closeCallBanner(); };
+  const row = el('div', 'call-actions'); row.append(ok, no);
+  b.append(row);
+  document.body.append(b);
+  callBannerEl = b;
+  callBannerTimer = setTimeout(() => { signal(from, 'whisper', { op: 'decline' }); closeCallBanner(); }, 30000);
+}
+function paintWhisperBar() {
+  let bar = document.getElementById('whisperBar');
+  if (!whisperWith) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = el('div', 'whisper-bar'); bar.id = 'whisperBar'; document.body.append(bar); }
+  bar.replaceChildren();
+  bar.append(el('span', null, `🔒 ${nameOf(whisperWith)} ile özel konuşuyorsun`));
+  const end = el('button', 'btn btn-ghost btn-xs', 'Bitir'); end.type = 'button';
+  end.onclick = () => endWhisper(true);
+  bar.append(end);
+}
+
+/* ---------- Sohbet temizleme ---------- */
+const CLEAR_KEY = 'yanki-cleared';
+function getCleared(roomId) { try { return Number(JSON.parse(localStorage.getItem(CLEAR_KEY) || '{}')[roomId]) || 0; } catch { return 0; } }
+function setCleared(roomId) {
+  try { const o = JSON.parse(localStorage.getItem(CLEAR_KEY) || '{}'); o[roomId] = Date.now(); localStorage.setItem(CLEAR_KEY, JSON.stringify(o)); } catch { /* yoksay */ }
+}
+function clearChatView(remote = false, by = '') {
+  $('#msgs').replaceChildren(el('p', 'msgs-empty', remote ? `${by || 'Bir yetkili'} sohbeti temizledi.` : 'Sohbet temizlendi.'));
+  lastMsg = null;
+  if (current && !remote) setCleared(current.id);       // yenilesen de eski mesajlar geri gelmez (yalnızca bu cihazda)
+}
+async function clearChatAll() {
+  if (!current) return;
+  if (!can('delete_messages')) return toast('Sohbeti herkes için temizleme yetkin yok.', true);
+  if (!confirm('Bu odadaki tüm mesajlar herkes için kalıcı olarak silinsin mi?')) return;
+  const { error, count } = await sb.from('messages').delete({ count: 'exact' }).eq('room_id', current.id);
+  if (error) return toast(error.message || 'Sohbet temizlenemedi.', true);
+  if (!count) return toast('Silinecek mesaj yok ya da silme izni verilmedi.', true);
+  clearChatView(false);
+  try { if (chatCh) chatCh.send({ type: 'broadcast', event: 'clear', payload: { by: me.name } }); } catch { /* yoksay */ }
+  toast('Sohbet herkes için temizlendi.');
+}
+
+/* ---------- Sağ tık menüsü: kullanıcı işlemleri + sohbet işlemleri ---------- */
+function openUserMenu(id, pt, btn, chat = false) {
   closeMenu();
+  const m = id ? participants.get(id) : null;
+  if (id && (!m || id === me.tab)) id = null;
   const menu = el('div', 'menu');
   menu.id = 'memberMenu';
   menu.setAttribute('role', 'menu');
@@ -1525,20 +1752,60 @@ function openMemberMenu(btn, m, pt) {
     b.onclick = (e) => { e.stopPropagation(); closeMenu(); fn(); };
     menu.append(b);
   };
-  menu.append(el('div', 'menu-title', m.name));
-  if (can('mute')) add('Mikrofonunu kapat (sustur)', () => modAction(m.uid, 'mute'));
-  if (can('mute')) add('Susturmayı kaldır', () => modAction(m.uid, 'unmute'));
-  if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
-  if (can('ban')) add('Banla…', () => {
-    const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
-    if (reason === null) return;
-    modAction(m.uid, 'ban', reason.trim());
-  }, true);
+  const sep = () => menu.append(el('div', 'menu-sep'));
+  menu.append(el('div', 'menu-title', id ? m.name : 'Sohbet'));
+
+  if (id) {
+    if (localMuted.has(id)) add('Susturmayı kaldır (sesini aç)', () => setLocalMute(id, false));
+    else add('Sustur (yalnızca sen duymazsın)', () => setLocalMute(id, true));
+    const row = el('label', 'menu-vol');
+    row.append(el('span', null, 'Ses seviyesi'));
+    const r = document.createElement('input');
+    r.type = 'range'; r.min = '0'; r.max = '1'; r.step = '0.05'; r.value = String(volumes.get(id) ?? 1);
+    r.oninput = () => { volumes.set(id, Number(r.value)); const p = peers.get(id); if (p) p.audio.volume = peerVol(id); };
+    row.append(r);
+    row.onclick = (e) => e.stopPropagation();
+    menu.append(row);
+    sep();
+    if (whisperWith === id) add('Özel aramayı bitir', () => endWhisper(true));
+    else add('Özel arama (yalnızca ikiniz konuşursunuz)', () => askWhisper(id));
+    if (screenStream && shareTo === id) add('Özel ekran paylaşımını durdur', () => stopShare(true));
+    else if (can('share') && shareAllowed()) add('Özel ekran paylaş (yalnızca bu kişi görür)', () => startPrivateShare(id));
+    const mod = m.uid && m.uid !== me.uid && !m.admin;
+    if (mod && (can('kick') || can('mute') || can('ban'))) {
+      sep();
+      if (can('mute')) add('Mikrofonunu kapat (herkes için sustur)', () => modAction(m.uid, 'mute'));
+      if (can('mute')) add('Mikrofon susturmasını kaldır', () => modAction(m.uid, 'unmute'));
+      if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
+      if (can('ban')) add('Banla…', () => {
+        const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
+        if (reason === null) return;
+        modAction(m.uid, 'ban', reason.trim());
+      }, true);
+    }
+  }
+  if (chat) {
+    if (id) sep();
+    add('Sohbeti temizle (yalnızca bende)', () => clearChatView(false));
+    if (can('delete_messages')) add('Sohbeti herkes için temizle…', clearChatAll, true);
+  }
   document.body.append(menu);
   const r = pt ? { left: pt.x, bottom: pt.y } : btn.getBoundingClientRect();
   menu.style.top = Math.max(8, Math.min(r.bottom + (pt ? 0 : 6), window.innerHeight - menu.offsetHeight - 8)) + 'px';
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
 }
+
+/* Sohbet alanında sağ tık: mesaj sahibine ait işlemler + temizleme */
+$('#msgs').addEventListener('contextmenu', (ev) => {
+  ev.preventDefault(); ev.stopPropagation();
+  const row = ev.target.closest && ev.target.closest('.msg');
+  let id = null;
+  if (row && row.dataset.uid) {
+    for (const [tab, pm] of participants) { if (pm.uid === row.dataset.uid && tab !== me.tab) { id = tab; break; } }
+  }
+  openUserMenu(id, { x: ev.clientX, y: ev.clientY }, null, true);
+});
+$('#btnClearChat').onclick = (ev) => { ev.stopPropagation(); openUserMenu(null, null, ev.currentTarget, true); };
 
 $('#btnLeave').onclick = () => leaveRoom();
 
@@ -1559,6 +1826,7 @@ function startChat(room) {
     .on('postgres_changes',
       { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${room.id}` },
       (p) => { if (current && current.id === room.id) addMessage(p.new, true); })
+    .on('broadcast', { event: 'clear' }, (p) => { if (current && current.id === room.id) clearChatView(true, p.payload && p.payload.by); })
     .subscribe();
 
   sb.from('messages')
@@ -1571,7 +1839,8 @@ function startChat(room) {
       box.replaceChildren();
       lastMsg = null;
       if (error) { toast('Mesajlar yüklenemedi.', true); return; }
-      const rows = (data || []).reverse();
+      const cut = getCleared(room.id);
+      const rows = (data || []).filter((m) => !cut || new Date(m.created_at).getTime() > cut).reverse();
       rows.forEach((m) => addMessage(m, false));
       if (!rows.length && !box.children.length) {
         box.append(el('p', 'msgs-empty', 'Henüz mesaj yok. İlk mesajı sen yaz.'));
@@ -1623,6 +1892,7 @@ function addMessage(m, live = false) {
     lastMsg.time = t;
   } else {
     const row = el('div', 'msg' + (m.user_id === me.uid ? ' is-me' : ''));
+    row.dataset.uid = m.user_id; row.dataset.name = m.username;
     const body = el('div', 'msg-body');
     const head = el('div', 'msg-head');
     const time = el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
