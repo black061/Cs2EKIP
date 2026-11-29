@@ -51,6 +51,8 @@ const ICONS = {
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+  chat: '<path d="M4 5h16v11H9.5L5 20v-4H4z"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
 };
 const svg = (n) =>
@@ -139,7 +141,7 @@ const shareOk = (id) => !shareTo || shareTo === id;
 let myProfile = null;              // { is_admin, banned, roles: {name,color,perms,position} }
 let myPerms = new Set(['share']);
 let siteSettings = {};
-let actionsCh = null, siteCh = null, dmCh = null;
+let actionsCh = null, siteCh = null;
 const can = (p) => !!(myProfile && (myProfile.is_admin || myPerms.has(p)));
 
 /* ============================================================
@@ -329,15 +331,26 @@ async function enterApp(user) {
   startRoomsFeed();
   startLobby();
   showInvite();
+  initMessaging();
 }
 
 /* ---------- Profil, rol ve site ayarları ---------- */
+function banMessage(reason, until) {
+  return 'Hesabın banlandı' + (reason ? `: ${reason}` : '.') +
+    (until ? `\nBan ${new Date(until).toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' })} tarihinde sona erecek.` : '\nBu ban süresiz.');
+}
 async function loadProfile(user) {
-  const { data, error } = await sb
+  try { await sb.rpc('refresh_my_ban'); } catch { /* ban.sql yoksa yoksay */ }
+  let { data, error } = await sb
+    .from('profiles')
+    .select('is_admin, banned, ban_reason, ban_until, roles(name, color, perms, position)')
+    .eq('id', user.id)
+    .maybeSingle();
+  if (error) ({ data, error } = await sb
     .from('profiles')
     .select('is_admin, banned, ban_reason, roles(name, color, perms, position)')
     .eq('id', user.id)
-    .maybeSingle();
+    .maybeSingle());
   if (error || !data) {
     // admin.sql çalıştırılmadıysa: yalnızca temel yetkiler
     myProfile = { is_admin: false, banned: false, roles: null };
@@ -346,10 +359,10 @@ async function loadProfile(user) {
     myProfile = data;
     myPerms = new Set((data.roles && data.roles.perms) || []);
   }
-  if (myProfile.banned) {
+  if (myProfile.banned && (!myProfile.ban_until || new Date(myProfile.ban_until) > new Date())) {
     appUserId = null;
     await sb.auth.signOut();
-    authMessage('Hesabın banlandı' + (myProfile.ban_reason ? `: ${myProfile.ban_reason}` : '.'));
+    authMessage(banMessage(myProfile.ban_reason, myProfile.ban_until));
     return false;
   }
   $('#copyInvite').hidden = !!me.isGuest;     // misafir davet oluşturamaz
@@ -372,7 +385,6 @@ function startModFeeds() {
       { event: 'INSERT', schema: 'public', table: 'admin_actions', filter: `target_uid=eq.${me.uid}` },
       (p) => onModAction(p.new))
     .subscribe();
-  startDmFeed();
   siteCh = sb
     .channel('site-settings')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, (p) => {
@@ -392,23 +404,18 @@ async function onModAction(a) {
     toast('Bir yetkili seni susturdu.', true);
   } else if (a.action === 'unmute') {
     toast('Susturman kaldırıldı. Mikrofonu açabilirsin.');
-  } else if (a.action === 'move') {
-    const dest = rooms.find((r) => r.id === a.room_id);
-    if (dest && !(current && current.id === dest.id)) {
-      toast(`Bir yetkili seni “${dest.name}” odasına taşıdı.`);
-      await joinRoom(dest);
-    }
   } else if (a.action === 'ban') {
     await leaveRoom();
     await sb.auth.signOut();
-    setTimeout(() => authMessage('Hesabın banlandı' + (a.reason ? `: ${a.reason}` : '.')), 300);
+    setTimeout(() => authMessage(banMessage(a.reason, a.until_at)), 300);
   }
 }
 
 function exitApp() {
   appUserId = null;
-  for (const ch of [lobbyCh, roomsCh, actionsCh, siteCh, dmCh]) if (ch) sb.removeChannel(ch);
-  lobbyCh = roomsCh = actionsCh = siteCh = dmCh = null;
+  stopMessaging();
+  for (const ch of [lobbyCh, roomsCh, actionsCh, siteCh]) if (ch) sb.removeChannel(ch);
+  lobbyCh = roomsCh = actionsCh = siteCh = null;
   myProfile = null; myPerms = new Set(['share']);
   rooms = [];
   lobbyUsers = new Map();
@@ -455,29 +462,25 @@ function startLobby() {
   lobbyCh = sb.channel('lobby', { config: { private: true, presence: { key: me.tab } } });
   lobbyCh.on('presence', { event: 'sync' }, () => {
     const map = new Map();
+    const online = new Set();
     for (const metas of Object.values(lobbyCh.presenceState())) {
       const m = metas[metas.length - 1];
+      if (m && m.uid) online.add(m.uid);
       if (!m || !m.roomId) continue;
       if (!map.has(m.roomId)) map.set(m.roomId, []);
-      map.get(m.roomId).push({ tab: m.tab, name: m.name, uid: m.uid, muted: !!m.muted, deafened: !!m.deafened });
+      map.get(m.roomId).push({ tab: m.tab, name: m.name });
     }
     lobbyUsers = map;
+    onlineUids = online;
     renderRooms();
+    onPresenceChange();
   });
   lobbyCh.subscribe((status) => {
     if (status === 'SUBSCRIBED') trackLobby();
   });
 }
-const lobbyMuted = () => deafened || (muted && !settings.ptt);   // bas-konuş açıkken susturulmuş sayılmaz
-let lobbyKey = '';
-function syncLobbyState() {
-  const k = `${current ? current.id : ''}|${lobbyMuted()}|${deafened}`;
-  if (k === lobbyKey) return;
-  lobbyKey = k;
-  trackLobby();
-}
 const trackLobby = () =>
-  lobbyCh && lobbyCh.track({ tab: me.tab, name: me.name, uid: me.uid, roomId: current ? current.id : null, muted: !!current && lobbyMuted(), deafened: !!current && deafened });
+  lobbyCh && lobbyCh.track({ tab: me.tab, uid: me.uid, name: me.name, roomId: current ? current.id : null });
 
 function renderRooms() {
   const list = $('#roomList');
@@ -489,7 +492,6 @@ function renderRooms() {
   for (const r of rooms) {
     const users = lobbyUsers.get(r.id) || [];
     const item = el('div', 'room-item' + (current && current.id === r.id ? ' is-active' : ''));
-    item.dataset.roomId = r.id;
 
     const btn = el('button', 'room-btn');
     btn.type = 'button';
@@ -519,14 +521,6 @@ function renderRooms() {
       for (const u of users) {
         const row = el('div', 'room-user');
         row.append(avatarEl(u.name), el('span', '', u.name));
-        if (u.deafened || u.muted) {
-          const bd = el('span', 'room-user-badge');
-          bd.innerHTML = svg(u.deafened ? 'headphones-off' : 'mic-off');
-          bd.title = u.deafened ? 'Sesi kapalı' : 'Mikrofonu kapalı';
-          row.append(bd);
-        }
-        bindUserMenu(row, u.tab, r);
-        bindUserDrag(row, () => ({ tab: u.tab, uid: u.uid, name: u.name, roomId: r.id }));
         ul.append(row);
       }
       item.append(ul);
@@ -1116,6 +1110,7 @@ const meta = () => ({
 
 async function joinRoom(room) {
   if (joining) return;
+  if (call) return toast('Aramadayken odaya girilemez. Önce aramayı bitir.', true);
   joining = true;
   try {
     if (current) await leaveRoom();
@@ -1257,9 +1252,8 @@ function renderGrid() {
       mb.innerHTML = svg('more');
       mb.onclick = (ev) => { ev.stopPropagation(); openUserMenu(id, null, mb); };
       ring.append(mb);
+      tile.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openUserMenu(id, { x: ev.clientX, y: ev.clientY }); });
     }
-    bindUserMenu(tile, id);
-    bindUserDrag(tile, () => ({ tab: id, uid: m.uid, name: m.name, roomId: current && current.id }));
     if (m.whisper) tile.append(el('div', 'tile-whisper', whisperWith === id ? '🔒 seninle özel konuşuyor' : '🔒 özel konuşmada'));
     if (localMuted.has(id)) tile.append(el('div', 'tile-whisper', 'sesi sende kapalı'));
 
@@ -1297,7 +1291,6 @@ function renderGrid() {
 
 /* ---------- Kontrol çubuğu ---------- */
 function applyAudioState() {
-  syncLobbyState();
   if (!muted) audioCtx();                               // askıya alınmış ses bağlamı susturmayı kaldırınca sessiz kalmasın
   if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
   peers.forEach((p) => { p.audio.muted = hearMuted(p.id); if (p.sAudio) p.sAudio.muted = deafened || !watching.has(p.id); applyAudioGate(p); });
@@ -1571,7 +1564,6 @@ function renderShares() {
     const stat = el('small', 'share-stat'); stat.dataset.vstat = id;
     cap.append(document.createTextNode(`${m.name} · ekran `), stat);
     card.append(v, cap, ctrl, vol);
-    bindUserMenu(card, id);
     if (!stream) card.append(el('div', 'share-wait', 'Yayın bağlanıyor…'));
     box.append(card);
   }
@@ -1591,7 +1583,6 @@ function renderShares() {
     b.onclick = () => setWatching(id, true);
     box2.append(b);
     card.append(box2);
-    bindUserMenu(card, id);
     return card;
   };
   if (watched.length) {
@@ -1658,10 +1649,12 @@ document.addEventListener('click', closeMenu);
 document.addEventListener('contextmenu', closeMenu);
 window.addEventListener('resize', closeMenu);
 
-async function modAction(target, act, reason, roomOverride) {
-  const { error } = await sb.rpc('mod_action', { target, act, room: roomOverride || (current ? current.id : null), reason: reason || null });
+async function modAction(target, act, reason, until) {
+  const args = { target, act, room: current ? current.id : null, reason: reason || null };
+  if (until) args.until_at = until;
+  const { error } = await sb.rpc('mod_action', args);
   if (error) return toast(error.message || 'İşlem yapılamadı.', true);
-  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.', move: 'Üye taşındı.', unban: 'Ban kaldırıldı.' }[act] || 'Tamam.');
+  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.' }[act] || 'Tamam.');
 }
 const nameOf = (id) => { const m = participants.get(id); return (m && m.name) || 'Biri'; };
 function whisperName(id) { return nameOf(id); }
@@ -1766,233 +1759,8 @@ async function clearChatAll() {
   toast('Sohbet herkes için temizlendi.');
 }
 
-
-
-/* ============================================================
-   Sürükle-bırak: kullanıcıyı basılı tutup başka odaya taşı (Discord gibi)
-   Fare: basılı tutup sürükle · Dokunmatik: yarım saniye basılı tut, sonra sürükle
-   ============================================================ */
-let dragState = null, suppressCtx = 0;
-
-function dropUser(info, room) {
-  if (!info || !room) return;
-  if (info.tab === me.tab) {                              // kendini taşı = o odaya katıl
-    if (current && current.id === room.id) return;
-    return joinRoom(room);
-  }
-  if (info.roomId === room.id) return;
-  if (!can('move')) return toast('Kullanıcıları taşıma yetkin yok.', true);
-  if (!info.uid) return toast('Bu kullanıcı taşınamıyor (eski sürüm). Sayfayı yenilemesini iste.', true);
-  const n = (lobbyUsers.get(room.id) || []).length;
-  if (n >= room.max_users) return toast(`“${room.name}” odası dolu.`, true);
-  modAction(info.uid, 'move', null, room.id);
-}
-
-function bindUserDrag(node, getInfo) {
-  if (!node) return;
-  node.classList.add('is-draggable');
-  node.addEventListener('pointerdown', (ev) => {
-    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-    if (ev.target.closest && ev.target.closest('input,button,a')) return;
-    const info = getInfo();
-    if (!info) return;
-    const touch = ev.pointerType !== 'mouse';
-    const st = { info, x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, active: false, ghost: null, over: null, timer: null, touch };
-    dragState = st;
-    if (touch) st.timer = setTimeout(() => { if (dragState === st) beginDrag(st); }, 450);
-  });
-}
-
-function beginDrag(st) {
-  clearTimeout(st.timer);
-  st.active = true;
-  suppressCtx = Date.now() + 800;
-  st.ghost = el('div', 'drag-ghost', st.info.name);
-  document.body.append(st.ghost);
-  document.body.classList.add('is-dragging');
-  closeMenu();
-  moveGhost(st);
-}
-function moveGhost(st) {
-  if (!st.ghost) return;
-  st.ghost.style.left = st.x + 14 + 'px';
-  st.ghost.style.top = st.y + 14 + 'px';
-  const item = document.elementFromPoint(st.x, st.y);
-  const target = item && item.closest ? item.closest('.room-item') : null;
-  const room = target ? rooms.find((r) => r.id === target.dataset.roomId) : null;
-  const ok = room && !(st.info.roomId === room.id);
-  if (st.over && st.over !== target) st.over.classList.remove('drop-target');
-  st.over = ok ? target : null;
-  if (st.over) st.over.classList.add('drop-target');
-  st.ghost.textContent = ok ? `${st.info.name} → ${room.name}` : st.info.name;
-}
-function endDrag(drop) {
-  const st = dragState;
-  dragState = null;
-  if (!st) return;
-  clearTimeout(st.timer);
-  if (st.over) st.over.classList.remove('drop-target');
-  if (st.ghost) st.ghost.remove();
-  document.body.classList.remove('is-dragging');
-  if (st.active) {
-    suppressCtx = Date.now() + 400;
-    if (drop && st.over) dropUser(st.info, rooms.find((r) => r.id === st.over.dataset.roomId));
-  }
-}
-document.addEventListener('pointermove', (ev) => {
-  const st = dragState;
-  if (!st) return;
-  st.x = ev.clientX; st.y = ev.clientY;
-  if (!st.active) {
-    const d = Math.hypot(st.x - st.sx, st.y - st.sy);
-    if (!st.touch && d > 6) beginDrag(st);
-    else if (st.touch && d > 12) { clearTimeout(st.timer); dragState = null; }   // kaydırma: sürükleme değil
-    return;
-  }
-  moveGhost(st);
-});
-document.addEventListener('pointerup', () => endDrag(true));
-document.addEventListener('pointercancel', () => endDrag(false));
-document.addEventListener('touchmove', (ev) => { if (dragState && dragState.active) ev.preventDefault(); }, { passive: false });
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') endDrag(false); });
-
-
-/* ============================================================
-   Özel mesaj (DM): odada olmasanız da iki kişi birbirine yazabilir
-   ============================================================ */
-let dmPeer = null;                                   // { uid, name }
-const dmDlg = $('#dmDlg');
-function dmRow(m) {
-  const mine = m.sender_uid === me.uid;
-  const name = mine ? me.name : (m.sender_name || (dmPeer && dmPeer.name) || 'Biri');
-  const row = el('div', 'msg' + (mine ? ' is-me' : ''));
-  const body = el('div', 'msg-body');
-  const head = el('div', 'msg-head');
-  const t = new Date(m.created_at);
-  head.append(el('strong', '', name), el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })));
-  body.append(head, lineEl(m.body));
-  row.append(avatarEl(name), body);
-  return row;
-}
-function dmAppend(m) {
-  const box = $('#dmMsgs');
-  const empty = box.querySelector('.msgs-empty');
-  if (empty) empty.remove();
-  if (box.querySelector(`[data-id="${m.id}"]`)) return;
-  const row = dmRow(m);
-  row.dataset.id = m.id;
-  box.append(row);
-  box.scrollTop = box.scrollHeight;
-}
-async function openDM(uid, name) {
-  if (!uid || uid === me.uid) return;
-  dmPeer = { uid, name: name || 'Kullanıcı' };
-  $('#dmTitle').textContent = `${dmPeer.name} · özel mesaj`;
-  const box = $('#dmMsgs');
-  box.replaceChildren(el('p', 'msgs-empty', 'Mesajlar yükleniyor…'));
-  if (!dmDlg.open) dmDlg.showModal();
-  $('#dmInput').focus();
-  const { data, error } = await sb.from('dm_messages').select('*')
-    .or(`and(sender_uid.eq.${me.uid},recipient_uid.eq.${uid}),and(sender_uid.eq.${uid},recipient_uid.eq.${me.uid})`)
-    .order('created_at', { ascending: false }).limit(100);
-  if (!dmPeer || dmPeer.uid !== uid) return;
-  if (error) { box.replaceChildren(el('p', 'msgs-empty', 'Mesajlar yüklenemedi. ozelmesaj.sql dosyasını çalıştırdın mı?')); return; }
-  box.replaceChildren();
-  if (!data.length) box.append(el('p', 'msgs-empty', 'Henüz mesaj yok. İlk mesajı sen yaz.'));
-  data.reverse().forEach(dmAppend);
-}
-dmDlg.addEventListener('close', () => { dmPeer = null; });
-const dmInput = $('#dmInput');
-dmInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#dmForm').requestSubmit(); }
-});
-$('#dmForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const body = dmInput.value.trim();
-  if (!body || !dmPeer) return;
-  dmInput.value = '';
-  const to = dmPeer.uid;
-  const { data, error } = await sb.from('dm_messages').insert({ recipient_uid: to, body }).select().single();
-  if (error) { dmInput.value = body; return toast('Mesaj gönderilemedi.', true); }
-  if (dmPeer && dmPeer.uid === to) dmAppend(data);
-});
-function startDmFeed() {
-  dmCh = sb.channel('dm-feed')
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages', filter: `recipient_uid=eq.${me.uid}` }, (p) => onDm(p.new))
-    .subscribe();
-}
-function onDm(m) {
-  if (dmDlg.open && dmPeer && dmPeer.uid === m.sender_uid) return dmAppend(m);
-  const t = el('div', 'toast dm-toast');
-  t.append(el('strong', '', `${m.sender_name || 'Biri'} sana özel mesaj gönderdi`), el('small', '', m.body.length > 80 ? m.body.slice(0, 80) + '…' : m.body));
-  t.onclick = () => { t.remove(); openDM(m.sender_uid, m.sender_name); };
-  $('#toasts').append(t);
-  setTimeout(() => t.remove(), 9000);
-}
-
-/* Ortak menü yerleştirme */
-function placeMenu(menu, pt) {
-  document.body.append(menu);
-  const x = Math.max(8, Math.min(pt.x, window.innerWidth - menu.offsetWidth - 8));
-  const y = Math.max(8, Math.min(pt.y, window.innerHeight - menu.offsetHeight - 8));
-  menu.style.left = x + 'px';
-  menu.style.top = y + 'px';
-}
-function newMenu(title) {
-  closeMenu();
-  const menu = el('div', 'menu');
-  menu.id = 'memberMenu';
-  menu.setAttribute('role', 'menu');
-  menu.append(el('div', 'menu-title', title));
-  const add = (label, fn, danger) => {
-    const b = el('button', 'menu-item' + (danger ? ' is-danger' : ''), label);
-    b.type = 'button'; b.setAttribute('role', 'menuitem');
-    b.onclick = (e) => { e.stopPropagation(); closeMenu(); fn(); };
-    menu.append(b);
-  };
-  return { menu, add };
-}
-
-/* Kendi adına sağ tık: mikrofon / sağır / ekran paylaşımı */
-function openSelfMenu(pt) {
-  const { menu, add } = newMenu(`${me.name} (sen)`);
-  if (current) {
-    add(muted ? 'Mikrofonu aç' : 'Mikrofonu kapat', () => $('#btnMute').click());
-    add(deafened ? 'Sesi aç (sağırlaştırmayı kaldır)' : 'Sesi kapat (sağırlaştır)', () => $('#btnDeafen').click());
-    add(screenStream ? 'Ekran paylaşımını durdur' : 'Ekran paylaş', () => { pendingShareTo = null; $('#btnShare').onclick(); });
-  } else {
-    menu.append(el('div', 'menu-title', 'Bir odaya katılınca işlemler burada görünür'));
-  }
-  placeMenu(menu, pt);
-}
-
-/* Başka bir odadaki kişi: odaya katıl */
-function openLobbyUserMenu(u, room, pt) {
-  const { menu, add } = newMenu(u.name);
-  if (u.uid) add('Özel mesaj gönder', () => openDM(u.uid, u.name));
-  add(`“${room.name}” odasına katıl`, () => joinRoom(room));
-  menu.append(el('div', 'menu-title', 'Sustur, ses seviyesi, özel arama ve özel ekran için aynı odada olmanız gerekir'));
-  placeMenu(menu, pt);
-}
-
-/* Herhangi bir öğeye (kart, yan listedeki isim, yayın kartı) kullanıcı sağ tık menüsünü bağlar */
-function bindUserMenu(node, id, room) {
-  if (!node || !id) return;
-  node.addEventListener('contextmenu', (ev) => {
-    ev.preventDefault(); ev.stopPropagation();
-    if (Date.now() < suppressCtx) return;
-    const pt = { x: ev.clientX, y: ev.clientY };
-    if (id === me.tab) return openSelfMenu(pt);
-    if (room && !(current && current.id === room.id)) {
-      const u = (lobbyUsers.get(room.id) || []).find((x) => x.tab === id) || { name: 'Kullanıcı' };
-      return openLobbyUserMenu(u, room, pt);
-    }
-    openUserMenu(id, pt);
-  });
-}
-
 /* ---------- Sağ tık menüsü: kullanıcı işlemleri + sohbet işlemleri ---------- */
-function openUserMenu(id, pt, btn, chat = false, ctx = null) {
+function openUserMenu(id, pt, btn, chat = false) {
   closeMenu();
   const m = id ? participants.get(id) : null;
   if (id && (!m || id === me.tab)) id = null;
@@ -2006,7 +1774,7 @@ function openUserMenu(id, pt, btn, chat = false, ctx = null) {
     menu.append(b);
   };
   const sep = () => menu.append(el('div', 'menu-sep'));
-  menu.append(el('div', 'menu-title', id ? m.name : (ctx && ctx.name ? ctx.name : 'Sohbet')));
+  menu.append(el('div', 'menu-title', id ? m.name : 'Sohbet'));
 
   if (id) {
     if (localMuted.has(id)) add('Susturmayı kaldır (sesini aç)', () => setLocalMute(id, false));
@@ -2020,7 +1788,7 @@ function openUserMenu(id, pt, btn, chat = false, ctx = null) {
     row.onclick = (e) => e.stopPropagation();
     menu.append(row);
     sep();
-    if (m.uid) add('Özel mesaj gönder', () => openDM(m.uid, m.name));
+    if (m.uid && m.uid !== me.uid) add('Özel mesaj gönder', () => openDm(m.uid, m.name));
     if (whisperWith === id) add('Özel aramayı bitir', () => endWhisper(true));
     else add('Özel arama (yalnızca ikiniz konuşursunuz)', () => askWhisper(id));
     if (screenStream && shareTo === id) add('Özel ekran paylaşımını durdur', () => stopShare(true));
@@ -2030,34 +1798,20 @@ function openUserMenu(id, pt, btn, chat = false, ctx = null) {
       sep();
       if (can('mute')) add('Mikrofonunu kapat (herkes için sustur)', () => modAction(m.uid, 'mute'));
       if (can('mute')) add('Mikrofon susturmasını kaldır', () => modAction(m.uid, 'unmute'));
-      if (can('move')) for (const rm of rooms) if (!current || rm.id !== current.id) add(`Taşı → ${rm.name}`, () => dropUser({ tab: id, uid: m.uid, name: m.name, roomId: current && current.id }, rm));
       if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
       if (can('ban')) add('Banla…', () => {
         const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
         if (reason === null) return;
-        modAction(m.uid, 'ban', reason.trim());
+        const hrs = prompt('Kaç saat? (boş bırak = süresiz ban)', '');
+        if (hrs === null) return;
+        const h = Number(String(hrs).replace(',', '.'));
+        const until = hrs.trim() && h > 0 ? new Date(Date.now() + h * 3600e3).toISOString() : null;
+        modAction(m.uid, 'ban', reason.trim(), until);
       }, true);
     }
   }
-  /* Sohbetteki bir mesajın sahibi (odada olmasa bile) */
-  if (ctx && ctx.uid && ctx.uid !== me.uid && !id) {
-    add('Özel mesaj gönder', () => openDM(ctx.uid, ctx.name));
-    const loc = findUserRoom(ctx.uid);
-    if (loc) add(`Sesli konuşmak için “${loc.name}” odasına katıl`, () => joinRoom(loc));
-    else menu.append(el('div', 'menu-title', 'Şu an hiçbir odada değil'));
-    if (can('ban')) {
-      sep();
-      add('Banla…', () => banPrompt(ctx.uid, ctx.name), true);
-      add('Banı kaldır', () => modAction(ctx.uid, 'unban'));
-    }
-  }
-  if (chat && ctx && ctx.mid && (ctx.uid === me.uid || can('delete_messages'))) {
-    sep();
-    add('Bu mesajı sil', () => deleteMessage(ctx.mid), true);
-  }
   if (chat) {
-    if (id || (ctx && ctx.uid)) sep();
-    if (can('ban')) add('Banı kaldır (kullanıcı adı yaz)…', unbanPrompt);
+    if (id) sep();
     add('Sohbeti temizle (yalnızca bende)', () => clearChatView(false));
     if (can('delete_messages')) add('Sohbeti herkes için temizle…', clearChatAll, true);
   }
@@ -2067,80 +1821,15 @@ function openUserMenu(id, pt, btn, chat = false, ctx = null) {
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
 }
 
-
-/* ---------- Sohbet menüsü yardımcıları ---------- */
-function findUserRoom(uid) {
-  for (const [roomId, list] of lobbyUsers) {
-    if (list.some((u) => u.uid === uid)) return rooms.find((r) => r.id === roomId) || null;
-  }
-  return null;
-}
-function banPrompt(uid, name) {
-  const reason = prompt(`${name} neden banlanıyor? (isteğe bağlı)`, '');
-  if (reason === null) return;
-  modAction(uid, 'ban', reason.trim());
-}
-async function unbanPrompt() {
-  const { data: banned, error } = await sb.from('public_profiles').select('id,username').eq('banned', true).order('username');
-  const list = !error && banned ? banned : null;
-  if (list && !list.length) return toast('Şu an banlı kullanıcı yok.');
-  const hint = list ? `Banlı kullanıcılar: ${list.map((b) => b.username).join(', ')}\n\n` : '';
-  const name = prompt(`${hint}Banı kaldırılacak kullanıcı adı:`, '');
-  if (!name || !name.trim()) return;
-  const wanted = name.trim();
-  let target = list && list.find((b) => b.username.toLowerCase() === wanted.toLowerCase());
-  if (!target) {
-    const { data } = await sb.from('public_profiles').select('id,username,banned').ilike('username', wanted.replace(/[\\%_]/g, '\\$&')).limit(1);
-    target = data && data[0];
-    if (target && !target.banned) return toast(`${target.username} zaten banlı değil.`, true);
-  }
-  if (!target) return toast('Bu adla bir kullanıcı bulunamadı.', true);
-  modAction(target.id, 'unban');
-}
-function removeMsgEl(mid) {
-  if (mid === undefined || mid === null) return;
-  const line = document.querySelector(`#msgs .msg-line[data-mid="${mid}"]`);
-  if (!line) return;
-  const body = line.parentElement;
-  line.remove();
-  if (body && body.classList.contains('msg-body') && !body.querySelector('.msg-line')) {
-    const row = body.closest('.msg');
-    if (lastMsg && lastMsg.body === body) lastMsg = null;
-    if (row) row.remove();
-  }
-}
-async function deleteMessage(mid) {
-  const { error, count } = await sb.from('messages').delete({ count: 'exact' }).eq('id', mid);
-  if (error) return toast(error.message || 'Mesaj silinemedi.', true);
-  if (!count) return toast('Mesaj silinemedi (silme izni yok).', true);
-  removeMsgEl(mid);
-  try { if (chatCh) chatCh.send({ type: 'broadcast', event: 'delmsg', payload: { id: mid } }); } catch { /* yoksay */ }
-  toast('Mesaj silindi.');
-}
-
 /* Sohbet alanında sağ tık: mesaj sahibine ait işlemler + temizleme */
-function openMsgMenu(target, pt) {
-  const row = target.closest && target.closest('.msg');
-  let ctx = null, id = null;
-  if (row && row.dataset.uid) {
-    const line = target.closest('.msg-line');
-    ctx = { uid: row.dataset.uid, name: row.dataset.name, mid: line ? line.dataset.mid : null };
-    if (ctx.uid !== me.uid) {
-      for (const [tab, pm] of participants) { if (pm.uid === ctx.uid && tab !== me.tab) { id = tab; break; } }
-    }
-  }
-  openUserMenu(id, pt, null, true, ctx);
-}
 $('#msgs').addEventListener('contextmenu', (ev) => {
   ev.preventDefault(); ev.stopPropagation();
-  openMsgMenu(ev.target, { x: ev.clientX, y: ev.clientY });
-});
-/* İsme ya da avatara sol tık: aynı menü */
-$('#msgs').addEventListener('click', (ev) => {
-  const hit = ev.target.closest && ev.target.closest('.msg-head strong, .msg > .avatar');
-  if (!hit) return;
-  ev.stopPropagation();
-  openMsgMenu(hit, { x: ev.clientX, y: ev.clientY });
+  const row = ev.target.closest && ev.target.closest('.msg');
+  let id = null;
+  if (row && row.dataset.uid) {
+    for (const [tab, pm] of participants) { if (pm.uid === row.dataset.uid && tab !== me.tab) { id = tab; break; } }
+  }
+  openUserMenu(id, { x: ev.clientX, y: ev.clientY }, null, true);
 });
 $('#btnClearChat').onclick = (ev) => { ev.stopPropagation(); openUserMenu(null, null, ev.currentTarget, true); };
 
@@ -2164,8 +1853,6 @@ function startChat(room) {
       { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${room.id}` },
       (p) => { if (current && current.id === room.id) addMessage(p.new, true); })
     .on('broadcast', { event: 'clear' }, (p) => { if (current && current.id === room.id) clearChatView(true, p.payload && p.payload.by); })
-    .on('broadcast', { event: 'delmsg' }, (p) => { if (current && current.id === room.id && p.payload) removeMsgEl(p.payload.id); })
-    .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => { if (current && current.id === room.id && p.old) removeMsgEl(p.old.id); })
     .subscribe();
 
   sb.from('messages')
@@ -2195,9 +1882,8 @@ const mentionsMe = (body) => {
   if (/(^|\s)@(herkes|everyone)(?![\p{L}\p{N}_])/iu.test(body)) return true;
   return !!me.name && new RegExp(`(^|\\s)@${escRe(me.name)}(?![\\p{L}\\p{N}_])`, 'iu').test(body);
 };
-function lineEl(body, mid) {
+function lineEl(body) {
   const p = el('p', 'msg-line');
-  if (mid !== undefined && mid !== null) p.dataset.mid = mid;
   participants.forEach((p) => { if (p.name) knownNames.add(p.name); });
   const names = [...knownNames, 'herkes', 'everyone'].filter(Boolean).sort((a, b) => b.length - a.length);
   const re = names.length ? new RegExp(`(^|\\s)(@(?:${names.map(escRe).join('|')}))(?![\\p{L}\\p{N}_])`, 'giu') : null;
@@ -2228,7 +1914,7 @@ function addMessage(m, live = false) {
   if (live && m.user_id !== me.uid && mentionsMe(m.body)) toast(`${m.username} seni etiketledi`);
 
   if (lastMsg && lastMsg.uid === m.user_id && t - lastMsg.time < 5 * 60 * 1000) {
-    lastMsg.body.append(lineEl(m.body, m.id));
+    lastMsg.body.append(lineEl(m.body));
     lastMsg.time = t;
   } else {
     const row = el('div', 'msg' + (m.user_id === me.uid ? ' is-me' : ''));
@@ -2238,7 +1924,7 @@ function addMessage(m, live = false) {
     const time = el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
     time.dateTime = t.toISOString();
     head.append(el('strong', '', m.username), time);
-    body.append(head, lineEl(m.body, m.id));
+    body.append(head, lineEl(m.body));
     row.append(avatarEl(m.username), body);
     box.append(row);
     lastMsg = { uid: m.user_id, time: t, body };
@@ -2473,4 +2159,522 @@ window.addEventListener('blur', () => {
 
 window.addEventListener('beforeunload', () => {
   if (voiceCh) try { voiceCh.untrack(); } catch { /* yoksay */ }
+});
+
+
+/* ============================================================
+   Mesajlar sekmesi · bildirimler · sesli aramalar (mesajlar.sql)
+   - Özel mesajlar: dms tablosu + Realtime
+   - Arama: calls tablosu (çalıyor/kabul/red) + call_signals (WebRTC SDP/ICE)
+   ============================================================ */
+const BASE_TITLE = document.title;
+const userCache = new Map();          // uid -> kullanıcı adı
+let onlineUids = new Set();           // lobiye bağlı (çevrimiçi) kullanıcılar
+let sideTab = 'rooms';                // 'rooms' | 'dms'
+const convs = new Map();              // uid -> { uid, body, kind, sender, at, unread }
+const dmSeen = new Set();
+let dmOpenUid = null;
+let dmFeedCh = null, callFeedCh = null;
+let call = null;                      // etkin / çalan arama
+
+const fmtTime = (d) => {
+  const t = new Date(d), n = new Date();
+  return t.toDateString() === n.toDateString()
+    ? t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+    : t.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' });
+};
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+const uname = (uid) => userCache.get(uid) || 'Kullanıcı';
+async function ensureNames(uids) {
+  const need = [...new Set(uids)].filter((u) => u && !userCache.has(u));
+  if (!need.length) return;
+  const { data } = await sb.from('public_profiles').select('id, username').in('id', need);
+  for (const r of data || []) userCache.set(r.id, r.username || 'Misafir');
+  for (const u of need) if (!userCache.has(u)) userCache.set(u, 'Kullanıcı');
+}
+
+/* ---------- Ses ve bildirim ---------- */
+function blip(freqs = [880, 1175], gain = 0.12) {
+  try {
+    const ctx = audioCtx();
+    freqs.forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * 0.13;
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + 0.22);
+    });
+  } catch { /* yoksay */ }
+}
+let ringIv = null;
+function stopRing() { clearInterval(ringIv); ringIv = null; }
+function startRing(kind) {
+  stopRing();
+  const play = () => (kind === 'in' ? blip([880, 660, 880], 0.16) : blip([440], 0.1));
+  play();
+  ringIv = setInterval(play, kind === 'in' ? 1800 : 3000);
+}
+function osNotify(title, body, tag, onclick) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!document.hidden && document.hasFocus()) return;           // sekme açıkken uygulama içi bildirim yeter
+  try {
+    const n = new Notification(title, { body, tag, renotify: true });
+    n.onclick = () => { window.focus(); n.close(); if (onclick) onclick(); };
+  } catch { /* yoksay */ }
+}
+let askedNotif = false;
+function askNotifOnce() {
+  if (askedNotif || !('Notification' in window) || Notification.permission !== 'default') return;
+  askedNotif = true;
+  try { Notification.requestPermission(); } catch { /* yoksay */ }
+}
+document.addEventListener('pointerdown', () => { if (appUserId) askNotifOnce(); }, { once: false, capture: true });
+
+function totalUnread() { let n = 0; convs.forEach((c) => (n += c.unread)); return n; }
+function paintBadge() {
+  const n = totalUnread();
+  const b = $('#dmBadge');
+  b.hidden = !n; b.textContent = n > 99 ? '99+' : String(n);
+  document.title = n ? `(${n}) ${BASE_TITLE}` : BASE_TITLE;
+}
+
+/* ---------- Başlat / durdur ---------- */
+async function initMessaging() {
+  await loadConvs();
+  dmFeedCh = sb.channel('dm-feed')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dms', filter: `receiver=eq.${me.uid}` }, (p) => onDmRow(p.new))
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dms', filter: `sender=eq.${me.uid}` }, (p) => onDmRow(p.new))
+    .subscribe();
+  callFeedCh = sb.channel('call-feed')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'calls', filter: `callee=eq.${me.uid}` }, (p) => onCallRow(p.new, 'INSERT'))
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'calls', filter: `callee=eq.${me.uid}` }, (p) => onCallRow(p.new, 'UPDATE'))
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'calls', filter: `caller=eq.${me.uid}` }, (p) => onCallRow(p.new, 'UPDATE'))
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'call_signals', filter: `to_uid=eq.${me.uid}` }, (p) => onCallSignal(p.new))
+    .subscribe();
+  // Sayfa açılırken çalmakta olan bir arama varsa göster
+  const since = new Date(Date.now() - 40000).toISOString();
+  const { data } = await sb.from('calls').select('*').eq('callee', me.uid).eq('status', 'ringing').gt('created_at', since).order('created_at', { ascending: false }).limit(1);
+  if (data && data[0]) onCallRow(data[0], 'INSERT');
+}
+function stopMessaging() {
+  for (const ch of [dmFeedCh, callFeedCh]) if (ch) sb.removeChannel(ch);
+  dmFeedCh = callFeedCh = null;
+  if (call) endCall('ended', true);
+  convs.clear(); dmSeen.clear(); dmOpenUid = null; onlineUids = new Set();
+  setSideTab('rooms');
+  $('#dmThread').hidden = true; $('#dmEmpty').hidden = false;
+  paintBadge();
+}
+
+/* ---------- Konuşma listesi ---------- */
+async function loadConvs() {
+  convs.clear();
+  const { data, error } = await sb.from('dms').select('*')
+    .or(`sender.eq.${me.uid},receiver.eq.${me.uid}`)
+    .order('created_at', { ascending: false }).limit(400);
+  if (error) { renderConvs(); return; }          // mesajlar.sql çalıştırılmadıysa sessizce boş kalır
+  const rows = data || [];
+  await ensureNames(rows.map((m) => (m.sender === me.uid ? m.receiver : m.sender)));
+  for (const m of [...rows].reverse()) { dmSeen.add(m.id); bumpConv(m, false); }
+  renderConvs(); paintBadge();
+}
+function bumpConv(m, countUnread) {
+  const other = m.sender === me.uid ? m.receiver : m.sender;
+  const c = convs.get(other) || { uid: other, body: '', kind: 'text', sender: m.sender, at: 0, unread: 0 };
+  if (new Date(m.created_at) >= c.at) Object.assign(c, { body: m.body, kind: m.kind, sender: m.sender, at: new Date(m.created_at) });
+  if (m.receiver === me.uid && !m.read_at && m.kind === 'text' && countUnread !== false) c.unread++;
+  convs.set(other, c);
+  return c;
+}
+function callText(m) {
+  const mine = m.sender === me.uid, b = m.body;
+  if (b.startsWith('ended:')) return `Sesli görüşme · ${mmss(Number(b.slice(6)) || 0)}`;
+  if (b === 'missed' || b === 'canceled') return mine ? (b === 'canceled' ? 'Aramayı iptal ettin' : 'Aradın, cevap yok') : 'Cevapsız arama';
+  if (b === 'declined') return mine ? 'Arama reddedildi' : 'Aramayı reddettin';
+  if (b === 'busy') return mine ? 'Kişi meşgul' : 'Meşgulken gelen arama';
+  return 'Sesli arama';
+}
+const isMissed = (m) => m.kind === 'call' && m.sender !== me.uid && (m.body === 'missed' || m.body === 'canceled');
+const previewOf = (c) => {
+  const m = { sender: c.sender, body: c.body, kind: c.kind };
+  return c.kind === 'call' ? '📞 ' + callText(m) : (c.sender === me.uid ? 'Sen: ' : '') + c.body;
+};
+function convAvatar(uid, name) {
+  const w = el('div', 'av-wrap');
+  w.append(avatarEl(name));
+  if (onlineUids.has(uid)) w.append(el('i', 'dot'));
+  return w;
+}
+function renderConvs() {
+  const list = $('#dmList');
+  list.replaceChildren();
+  const arr = [...convs.values()].sort((a, b) => b.at - a.at);
+  if (!arr.length) { list.append(el('p', 'rooms-empty', 'Henüz konuşma yok. Üstteki + ile yeni mesaj başlat.')); return; }
+  for (const c of arr) {
+    const b = el('button', 'conv' + (dmOpenUid === c.uid ? ' is-active' : '') + (c.unread ? ' has-unread' : ''));
+    b.type = 'button';
+    const text = el('div', 'conv-text');
+    const top = el('div', 'conv-top'); top.append(el('strong', null, uname(c.uid)), el('time', null, fmtTime(c.at)));
+    text.append(top, el('span', 'conv-prev', previewOf(c)));
+    b.append(convAvatar(c.uid, uname(c.uid)), text);
+    if (c.unread) b.append(el('b', 'tab-badge', String(c.unread)));
+    b.onclick = () => openDm(c.uid);
+    list.append(b);
+  }
+}
+function onPresenceChange() {
+  if (sideTab === 'dms') renderConvs();
+  if (dmOpenUid) paintDmHead();
+}
+
+/* ---------- Sekme değiştirme ---------- */
+function setSideTab(t) {
+  sideTab = t;
+  const dms = t === 'dms';
+  $('#tabRooms').setAttribute('aria-selected', String(!dms));
+  $('#tabDms').setAttribute('aria-selected', String(dms));
+  $('#roomsHead').hidden = dms; $('#roomList').hidden = dms;
+  $('#dmHead').hidden = !dms; $('#dmList').hidden = !dms;
+  $('.stage').classList.toggle('view-dm', dms);
+  if (dms) { renderConvs(); paintRoomPill(); if (dmOpenUid) markRead(dmOpenUid); }
+}
+$('#tabRooms').onclick = () => setSideTab('rooms');
+$('#tabDms').onclick = () => setSideTab('dms');
+function paintRoomPill() {
+  const p = $('#dmRoomPill');
+  p.hidden = !current;
+  if (current) p.textContent = `🔊 “${current.name}” odasında bağlısın · Odaya dön`;
+}
+$('#dmRoomPill').onclick = () => setSideTab('rooms');
+
+/* ---------- Konuşma ekranı ---------- */
+async function openDm(uid, name) {
+  if (name) userCache.set(uid, name);
+  await ensureNames([uid]);
+  dmOpenUid = uid;
+  setSideTab('dms');
+  $('#dmEmpty').hidden = true; $('#dmThread').hidden = false;
+  paintDmHead();
+  const box = $('#dmMsgs');
+  box.replaceChildren(el('p', 'msgs-empty', 'Mesajlar yükleniyor…'));
+  const { data, error } = await sb.from('dms').select('*')
+    .or(`and(sender.eq.${me.uid},receiver.eq.${uid}),and(sender.eq.${uid},receiver.eq.${me.uid})`)
+    .order('created_at', { ascending: false }).limit(100);
+  if (dmOpenUid !== uid) return;
+  box.replaceChildren();
+  if (error) { toast('Mesajlar yüklenemedi. mesajlar.sql dosyasını çalıştırdın mı?', true); return; }
+  const rows = (data || []).reverse();
+  rows.forEach((m) => { dmSeen.add(m.id); appendDmRow(m); });
+  if (!rows.length) box.append(el('p', 'msgs-empty', 'Henüz mesaj yok. İlk mesajı sen yaz.'));
+  box.scrollTop = box.scrollHeight;
+  markRead(uid);
+  $('#dmInput').focus();
+}
+function paintDmHead() {
+  const uid = dmOpenUid; if (!uid) return;
+  const name = uname(uid);
+  $('#dmAvatar').replaceChildren(convAvatar(uid, name));
+  $('#dmName').textContent = name;
+  const on = onlineUids.has(uid);
+  const st = $('#dmState'); st.textContent = on ? 'Çevrimiçi' : 'Çevrimdışı'; st.classList.toggle('is-on', on);
+  $('#dmCall').disabled = !!call;
+}
+function appendDmRow(m) {
+  const box = $('#dmMsgs');
+  const empty = box.querySelector('.msgs-empty'); if (empty) empty.remove();
+  const t = new Date(m.created_at);
+  if (m.kind === 'call') {
+    const line = el('div', 'dm-call-line' + (isMissed(m) ? ' is-missed' : ''));
+    const ic = el('span'); ic.innerHTML = svg('phone');
+    line.append(ic, el('span', null, `${callText(m)} · ${fmtTime(t)}`));
+    box.append(line);
+    return;
+  }
+  const row = el('div', 'dm-msg' + (m.sender === me.uid ? ' is-me' : ''));
+  row.append(el('div', 'dm-bubble', m.body), el('time', null, t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })));
+  box.append(row);
+}
+function markRead(uid) {
+  const c = convs.get(uid);
+  if (c && c.unread) { c.unread = 0; renderConvs(); paintBadge(); }
+  sb.rpc('dm_mark_read', { other: uid }).then(() => {}, () => {});
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && sideTab === 'dms' && dmOpenUid) markRead(dmOpenUid); });
+
+/* Yeni mesaj geldi / gönderildi */
+async function onDmRow(m) {
+  if (dmSeen.has(m.id)) return;
+  dmSeen.add(m.id);
+  const other = m.sender === me.uid ? m.receiver : m.sender;
+  await ensureNames([other]);
+  const viewing = sideTab === 'dms' && dmOpenUid === other && !document.hidden;
+  if (m.receiver === me.uid && viewing) m.read_at = new Date().toISOString();
+  bumpConv(m, true);
+  if (dmOpenUid === other) {
+    const box = $('#dmMsgs');
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    appendDmRow(m);
+    if (near || m.sender === me.uid) box.scrollTop = box.scrollHeight;
+  }
+  if (m.receiver === me.uid) {
+    if (viewing) markRead(other);
+    else if (m.kind === 'text') {
+      const who = uname(other);
+      toast(`💬 ${who}: ${m.body.length > 70 ? m.body.slice(0, 70) + '…' : m.body}`);
+      blip();
+      osNotify(`${who} mesaj gönderdi`, m.body, 'dm-' + other, () => openDm(other));
+    } else if (isMissed(m)) {
+      toast(`📞 ${uname(other)} seni aradı (cevapsız)`, true);
+      osNotify('Cevapsız arama', `${uname(other)} seni aradı`, 'missed-' + other, () => openDm(other));
+    }
+  }
+  renderConvs(); paintBadge();
+}
+
+$('#dmForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const inp = $('#dmInput'), body = inp.value.trim();
+  if (!body || !dmOpenUid) return;
+  inp.value = ''; inp.style.height = 'auto';
+  const { data, error } = await sb.from('dms').insert({ receiver: dmOpenUid, body }).select().single();
+  if (error) { inp.value = body; return toast('Mesaj gönderilemedi.', true); }
+  onDmRow(data);
+});
+$('#dmInput').addEventListener('input', (e) => { const t = e.target; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; });
+$('#dmInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#dmForm').requestSubmit(); }
+});
+
+/* ---------- Yeni mesaj penceresi ---------- */
+const dmNewDlg = $('#dmNewDlg');
+function openNewDm() { $('#dmSearch').value = ''; dmNewDlg.showModal(); paintResults(''); $('#dmSearch').focus(); }
+$('#newDm').onclick = openNewDm;
+$('#dmEmptyNew').onclick = openNewDm;
+let searchTimer = null;
+$('#dmSearch').addEventListener('input', (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => paintResults(e.target.value.trim()), 220); });
+async function paintResults(q) {
+  const box = $('#dmResults');
+  let rows = [];
+  if (q) {
+    const { data } = await sb.from('public_profiles').select('id, username').ilike('username', `%${q.replace(/[%_]/g, '')}%`).neq('id', me.uid).limit(20);
+    rows = data || [];
+    box.replaceChildren();
+    if (!rows.length) box.append(el('p', 'hint', 'Kullanıcı bulunamadı.'));
+  } else {
+    const ids = [...onlineUids].filter((u) => u !== me.uid);
+    await ensureNames(ids);
+    rows = ids.map((id) => ({ id, username: uname(id) }));
+    box.replaceChildren(el('h4', null, 'Şu an çevrimiçi'));
+    if (!rows.length) box.append(el('p', 'hint', 'Şu an çevrimiçi kimse yok. Yukarıdan ad yazarak arayabilirsin.'));
+  }
+  for (const r of rows) {
+    userCache.set(r.id, r.username || 'Misafir');
+    const b = el('button', 'conv'); b.type = 'button';
+    const text = el('div', 'conv-text'); text.append(el('strong', null, r.username || 'Misafir'), el('span', 'conv-prev', onlineUids.has(r.id) ? 'Çevrimiçi' : 'Çevrimdışı'));
+    b.append(convAvatar(r.id, r.username || 'Misafir'), text);
+    b.onclick = () => { dmNewDlg.close(); openDm(r.id, r.username || 'Misafir'); };
+    box.append(b);
+  }
+}
+
+/* ============================================================
+   Sesli arama
+   ============================================================ */
+const callAudio = new Audio(); callAudio.autoplay = true;
+$('#audioSink').append(callAudio);
+
+function paintCall() {
+  const c = call;
+  const ringing = !!c && c.phase === 'ringing';
+  $('#callScreen').hidden = !ringing;
+  $('#callBar').hidden = !c || ringing;
+  $('#dmCall').disabled = !!c;
+  if (!c) return;
+  if (ringing) {
+    $('#callAvatar').replaceChildren(avatarEl(c.name, 'avatar'));
+    $('#callTitle').textContent = c.name;
+    $('#callSub').textContent = c.role === 'callee' ? 'seni sesli arıyor…' : (onlineUids.has(c.peer) ? 'Aranıyor…' : 'Aranıyor… (çevrimdışı görünüyor)');
+    $('#callAccept').hidden = c.role !== 'callee';
+    $('#callDecline').querySelector('em').textContent = c.role === 'callee' ? 'Reddet' : 'İptal';
+  } else {
+    $('#callBarAvatar').replaceChildren(avatarEl(c.name, 'avatar'));
+    $('#callBarName').textContent = c.name;
+    $('#callBarTime').textContent = c.phase === 'live' ? mmss(Math.round((Date.now() - c.liveAt) / 1000)) : 'Bağlanıyor…';
+    const mu = $('#callMute');
+    mu.classList.toggle('is-off', !!c.muted);
+    mu.firstElementChild.innerHTML = svg(c.muted ? 'mic-off' : 'mic');
+    mu.setAttribute('aria-label', c.muted ? 'Mikrofonu aç' : 'Mikrofonu kapat');
+  }
+}
+
+/* Arama başlat */
+async function startDmCall(uid) {
+  if (call) return toast('Zaten bir aramadasın.', true);
+  if (uid === me.uid) return;
+  if (current) {
+    if (!confirm('Aramaya başlamak için sesli odadan ayrılacaksın. Devam edilsin mi?')) return;
+    await leaveRoom();
+  }
+  let mic;
+  try { mic = await getMic(); } catch { return toast('Mikrofona erişilemedi. Tarayıcıda mikrofon iznini açıp tekrar dene.', true); }
+  const { data, error } = await sb.from('calls').insert({ callee: uid }).select().single();
+  if (error) { stopMic(mic); return toast('Arama başlatılamadı. mesajlar.sql dosyasını çalıştırdın mı?', true); }
+  await ensureNames([uid]);
+  call = { id: data.id, peer: uid, name: uname(uid), role: 'caller', phase: 'ringing', mic, pending: [], remoteSet: false };
+  paintCall(); startRing('out');
+  call.ringTimer = setTimeout(() => { if (call && call.id === data.id && call.phase === 'ringing') { toast(`${uname(uid)} cevap vermedi.`, true); endCall('missed'); } }, 40000);
+}
+const stopMic = (m) => { if (!m) return; if (m._cleanup) m._cleanup(); m.getTracks().forEach((t) => t.stop()); };
+$('#dmCall').onclick = () => dmOpenUid && startDmCall(dmOpenUid);
+
+/* Gelen arama */
+async function onIncoming(row) {
+  if (Date.now() - new Date(row.created_at).getTime() > 40000) return;       // eski arama
+  if (call) { sb.from('calls').update({ status: 'busy', ended_at: new Date().toISOString() }).eq('id', row.id).then(() => {}, () => {}); return; }
+  await ensureNames([row.caller]);
+  call = { id: row.id, peer: row.caller, name: uname(row.caller), role: 'callee', phase: 'ringing', mic: null, pending: [], remoteSet: false };
+  paintCall(); startRing('in');
+  osNotify('Gelen arama', `${call.name} seni arıyor`, 'call-' + row.id, () => {});
+  call.ringTimer = setTimeout(() => { if (call && call.id === row.id && call.phase === 'ringing') endCall('missed', true); }, 42000);
+}
+async function acceptCall() {
+  const c = call;
+  if (!c || c.role !== 'callee' || c.phase !== 'ringing') return;
+  stopRing(); clearTimeout(c.ringTimer);
+  if (current) await leaveRoom();
+  try { c.mic = await getMic(); }
+  catch { toast('Mikrofona erişilemedi; arama reddedildi.', true); return endCall('declined'); }
+  if (call !== c) return stopMic(c.mic);
+  c.phase = 'connecting'; paintCall();
+  makePc(c);
+  const { data, error } = await sb.from('calls').update({ status: 'accepted', answered_at: new Date().toISOString() }).eq('id', c.id).eq('status', 'ringing').select();
+  if (error || !data || !data.length) { toast('Arama sona ermiş.', true); endCall('ended', true); }
+}
+$('#callAccept').onclick = acceptCall;
+$('#callDecline').onclick = () => { if (!call) return; endCall(call.role === 'callee' ? 'declined' : 'canceled'); };
+$('#callHang').onclick = () => endCall('ended');
+$('#callMute').onclick = () => {
+  if (!call || !call.mic) return;
+  call.muted = !call.muted;
+  call.mic.getAudioTracks().forEach((t) => (t.enabled = !call.muted));
+  paintCall();
+};
+
+/* WebRTC */
+function makePc(c) {
+  const pc = new RTCPeerConnection({ iceServers: ICE_LIST, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 2 });
+  c.pc = pc;
+  c.mic.getAudioTracks().forEach((t) => pc.addTrack(t, c.mic));
+  pc.onicecandidate = (e) => { if (e.candidate) sendCallSignal(c, 'ice', e.candidate.toJSON()); };
+  pc.ontrack = (e) => {
+    callAudio.srcObject = e.streams[0] || new MediaStream([e.track]);
+    callAudio.volume = Number(settings.master ?? 100) / 100;
+    if (settings.speakerId && callAudio.setSinkId) callAudio.setSinkId(settings.speakerId).catch(() => {});
+    callAudio.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (call !== c) return;
+    const st = pc.connectionState;
+    if (st === 'connected') {
+      clearTimeout(c.dcTimer);
+      if (c.phase !== 'live') {
+        c.phase = 'live'; c.liveAt = Date.now();
+        c.timer = setInterval(paintCall, 1000);
+        blip([660, 990], 0.1);
+      }
+      paintCall();
+    } else if (st === 'disconnected') {
+      clearTimeout(c.dcTimer);
+      c.dcTimer = setTimeout(() => { if (call === c && pc.connectionState !== 'connected') { toast('Bağlantı koptu, arama bitti.', true); endCall('ended'); } }, 8000);
+    } else if (st === 'failed') { toast('Bağlantı kurulamadı.', true); endCall('ended'); }
+  };
+  // Bağlantı hiç kurulamazsa bekleme
+  c.dcTimer = setTimeout(() => { if (call === c && c.phase !== 'live') { toast('Bağlantı kurulamadı.', true); endCall('ended'); } }, 25000);
+  return pc;
+}
+function sendCallSignal(c, kind, data) {
+  sb.from('call_signals').insert({ call_id: c.id, to_uid: c.peer, kind, data }).then(() => {}, () => {});
+}
+async function flushCallIce(c) {
+  c.remoteSet = true;
+  for (const x of c.pending.splice(0)) { try { await c.pc.addIceCandidate(x); } catch { /* yoksay */ } }
+}
+async function beginCaller(c) {
+  c.phase = 'connecting'; stopRing(); clearTimeout(c.ringTimer); paintCall();
+  const pc = makePc(c);
+  try {
+    const offer = await pc.createOffer();
+    offer.sdp = tuneOpus(offer.sdp);
+    await pc.setLocalDescription(offer);
+    sendCallSignal(c, 'offer', { sdp: offer.sdp });
+  } catch (err) { console.warn('[yanki] arama teklifi', err); endCall('ended'); }
+}
+async function onCallSignal(row) {
+  const c = call;
+  if (!c || c.id !== row.call_id || !c.pc && row.kind !== 'ice') return;
+  try {
+    if (row.kind === 'offer') {
+      await c.pc.setRemoteDescription({ type: 'offer', sdp: tuneOpus(row.data.sdp) });
+      await flushCallIce(c);
+      const ans = await c.pc.createAnswer();
+      ans.sdp = tuneOpus(ans.sdp);
+      await c.pc.setLocalDescription(ans);
+      sendCallSignal(c, 'answer', { sdp: ans.sdp });
+    } else if (row.kind === 'answer') {
+      await c.pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(row.data.sdp) });
+      await flushCallIce(c);
+    } else if (row.kind === 'ice') {
+      if (c.pc && c.remoteSet) await c.pc.addIceCandidate(row.data).catch(() => {});
+      else c.pending.push(row.data);
+    }
+  } catch (err) { console.warn('[yanki] arama sinyali', row.kind, err); }
+}
+
+/* calls tablosundaki değişiklikler */
+function onCallRow(row, ev) {
+  if (ev === 'INSERT') { if (row.status === 'ringing') onIncoming(row); return; }
+  const c = call;
+  if (!c || c.id !== row.id) return;
+  if (c.role === 'caller') {
+    if (row.status === 'accepted' && c.phase === 'ringing') beginCaller(c);
+    else if (row.status === 'declined' || row.status === 'busy') {
+      toast(row.status === 'busy' ? `${c.name} şu an başka bir aramada.` : `${c.name} aramayı reddetti.`, true);
+      endCall(row.status, true);
+    } else if (row.status === 'ended') endCall('ended', true);
+  } else if (row.status === 'canceled' || row.status === 'missed') {
+    if (c.phase === 'ringing') endCall(row.status, true);
+  } else if (row.status === 'ended') {
+    toast(`${c.name} aramayı bitirdi.`);
+    endCall('ended', true);
+  }
+}
+
+/* Aramayı bitir. remote=true: karşı taraf bitirdi, durumu yazmaya gerek yok */
+async function endCall(status, remote = false) {
+  const c = call;
+  if (!c) return;
+  call = null;
+  clearTimeout(c.ringTimer); clearTimeout(c.dcTimer); clearInterval(c.timer);
+  stopRing();
+  if (c.pc) { try { c.pc.close(); } catch { /* yoksay */ } }
+  stopMic(c.mic);
+  callAudio.srcObject = null;
+  paintCall();
+  if (dmOpenUid) paintDmHead();
+  const dur = c.liveAt ? Math.round((Date.now() - c.liveAt) / 1000) : 0;
+  if (!remote) {
+    await sb.from('calls').update({ status, ended_at: new Date().toISOString() }).eq('id', c.id).in('status', ['ringing', 'accepted']);
+  }
+  if (c.role === 'caller') {
+    // Kaydı arayan yazar: cevapsız / reddedildi / görüşme süresi
+    let body = status === 'ended' ? (dur > 0 ? `ended:${dur}` : 'missed') : status;
+    if (!['missed', 'canceled', 'declined', 'busy'].includes(body) && !body.startsWith('ended:')) body = 'missed';
+    const { data } = await sb.from('dms').insert({ receiver: c.peer, body, kind: 'call' }).select().single();
+    if (data) onDmRow(data);
+    sb.from('call_signals').delete().eq('call_id', c.id).then(() => {}, () => {});
+  }
+}
+window.addEventListener('beforeunload', () => {
+  if (call && call.role === 'caller' && call.phase === 'ringing') {
+    try { sb.from('calls').update({ status: 'canceled' }).eq('id', call.id); } catch { /* yoksay */ }
+  }
 });

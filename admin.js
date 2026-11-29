@@ -13,7 +13,6 @@ const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSessio
 const PERMS = [
   ['share', 'Ekran paylaşabilir'],
   ['kick', 'Üyeleri odadan atabilir'],
-  ['move', 'Üyeleri odalar arasında taşıyabilir'],
   ['mute', 'Üyeleri susturabilir'],
   ['ban', 'Üyeleri banlayabilir'],
   ['delete_messages', 'Mesaj silebilir'],
@@ -118,7 +117,7 @@ document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => go(b
 function go(name) {
   tab = name;
   document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
-  ({ members: viewMembers, roles: viewRoles, rooms: viewRooms, messages: viewMessages, live: viewLive, settings: viewSettings })[name]();
+  ({ members: viewMembers, bans: viewBans, roles: viewRoles, rooms: viewRooms, messages: viewMessages, live: viewLive, settings: viewSettings })[name]();
 }
 const view = () => $('#view');
 
@@ -139,12 +138,114 @@ function startLive() {
   lobbyCh.subscribe();
 }
 
+/* ---------- Ban yardımcıları ---------- */
+const isBanActive = (u) => !!u.banned && (!u.ban_until || new Date(u.ban_until) > new Date());
+const fmtDate = (d) => new Date(d).toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
+function leftText(d) {
+  const ms = new Date(d) - Date.now();
+  if (ms <= 0) return 'bitti';
+  const m = Math.ceil(ms / 60000);
+  if (m < 60) return `${m} dk kaldı`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} sa ${m % 60} dk kaldı`;
+  return `${Math.ceil(h / 24)} gün kaldı`;
+}
+const banText = (u) => (u.ban_until ? `Süreli · ${fmtDate(u.ban_until)} (${leftText(u.ban_until)})` : 'Süresiz');
+
+/* Ban penceresi: sebep + süre (süresiz / hazır süreler / özel tarih). Sonuç: { reason, until } ya da null */
+function askBan(name, current) {
+  return new Promise((resolve) => {
+    const dlg = el('dialog', 'dlg');
+    const form = el('form', 'form'); form.method = 'dialog';
+    form.append(el('h2', null, current ? 'Banı düzenle' : 'Banla'), el('p', 'hint', `${name} için sebep ve süre seç.`));
+    const f1 = el('label', 'field'); const reason = document.createElement('input'); reason.type = 'text'; reason.maxLength = 200; reason.placeholder = 'İsteğe bağlı'; reason.value = (current && current.ban_reason) || '';
+    f1.append(el('span', null, 'Sebep'), reason);
+    const f2 = el('label', 'field'); const dur = document.createElement('select');
+    [['perm', 'Süresiz'], ['1h', '1 saat'], ['6h', '6 saat'], ['1d', '1 gün'], ['3d', '3 gün'], ['7d', '7 gün'], ['30d', '30 gün'], ['custom', 'Özel tarih / saat…']]
+      .forEach(([v, t]) => dur.append(new Option(t, v)));
+    f2.append(el('span', null, 'Süre'), dur);
+    const f3 = el('label', 'field'); const when = document.createElement('input'); when.type = 'datetime-local'; f3.append(el('span', null, 'Ban şu tarihte biter'), when); f3.hidden = true;
+    dur.onchange = () => { f3.hidden = dur.value !== 'custom'; };
+    const msg = el('p', 'form-msg'); msg.hidden = true;
+    const acts = el('div', 'dlg-actions');
+    const no = el('button', 'btn btn-ghost', 'Vazgeç'); no.type = 'button';
+    const ok = el('button', 'btn btn-danger', current ? 'Kaydet' : 'Banla'); ok.type = 'submit';
+    acts.append(no, ok);
+    form.append(f1, f2, f3, msg, acts); dlg.append(form); document.body.append(dlg);
+    let result = null;
+    no.onclick = () => dlg.close();
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      let until = null;
+      const M = { '1h': 3600e3, '6h': 6 * 3600e3, '1d': 86400e3, '3d': 3 * 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+      if (dur.value === 'custom') {
+        until = when.value ? new Date(when.value) : null;
+        if (!until || isNaN(until) || until <= new Date()) { msg.textContent = 'Gelecekte bir tarih seç.'; msg.hidden = false; return; }
+      } else if (dur.value !== 'perm') until = new Date(Date.now() + M[dur.value]);
+      result = { reason: reason.value.trim() || null, until: until ? until.toISOString() : null };
+      dlg.close();
+    };
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
+    dlg.showModal(); reason.focus();
+  });
+}
+async function doBan(u, current) {
+  const r = await askBan(u.username || u.email || 'Üye', current);
+  if (!r) return false;
+  const { error } = await sb.rpc('mod_action', { target: u.id, act: 'ban', reason: r.reason, until_at: r.until });
+  if (error) { toast(errMsg(error), true); return false; }
+  toast(r.until ? 'Süreli ban uygulandı.' : 'Süresiz ban uygulandı.');
+  return true;
+}
+async function doUnban(u) {
+  if (!confirm(`${u.username || 'Üye'} için ban kaldırılsın mı?`)) return false;
+  const { error } = await sb.rpc('mod_action', { target: u.id, act: 'unban' });
+  if (error) { toast(errMsg(error), true); return false; }
+  toast('Ban kaldırıldı.');
+  return true;
+}
+
+/* ---------- Banlılar ---------- */
+async function viewBans() {
+  const v = view();
+  v.replaceChildren(el('h2', null, 'Banlılar'), el('p', 'empty', 'Yükleniyor…'));
+  const { data, error } = await sb.from('profiles')
+    .select('id, username, email, is_admin, banned, ban_reason, ban_until, created_at')
+    .eq('banned', true).order('ban_until', { ascending: true, nullsFirst: false });
+  if (tab !== 'bans') return;
+  if (error) return v.replaceChildren(el('h2', null, 'Banlılar'), el('p', 'empty', 'Okunamadı: ' + errMsg(error) + ' (ban.sql çalıştırıldı mı?)'));
+  const rows = data.filter(isBanActive);
+  const expired = data.length - rows.length;
+  const list = el('div', 'table');
+  const head = el('div', 'bar');
+  head.append(el('h2', 'grow', 'Banlılar'), el('span', 'hint', `${rows.length} aktif ban${expired ? ` · ${expired} süresi dolmuş` : ''}`));
+  v.replaceChildren(head, list);
+  if (!rows.length) list.append(el('p', 'empty', 'Şu an banlı kimse yok.'));
+  for (const u of rows) {
+    const row = el('div', 'row');
+    row.style.gridTemplateColumns = '1.3fr 1.6fr 1fr auto';
+    const who = el('div', 'who'); const info = el('div');
+    info.append(el('strong', null, u.username || '—'), el('span', 'sub', u.email || 'misafir'));
+    who.append(avatar(u.username), info);
+    const why = el('div'); why.append(el('strong', null, u.ban_reason || 'Sebep yazılmamış'), el('span', 'sub', banText(u)));
+    const st = el('div'); const p = el('span', 'pill bad'); p.append(el('i'), u.ban_until ? 'Süreli' : 'Süresiz'); st.append(p);
+    const acts = el('div', 'acts');
+    const ed = el('button', 'btn btn-sm btn-ghost', 'Süreyi değiştir'); ed.type = 'button';
+    ed.onclick = async () => { if (await doBan(u, u)) viewBans(); };
+    const un = el('button', 'btn btn-sm btn-primary', 'Banı kaldır'); un.type = 'button';
+    un.onclick = async () => { if (await doUnban(u)) viewBans(); };
+    acts.append(ed, un);
+    row.append(who, why, st, acts);
+    list.append(row);
+  }
+}
+
 /* ---------- Üyeler ---------- */
 let memberFilter = '';
 async function viewMembers() {
   const v = view();
   v.replaceChildren(el('h2', null, 'Üyeler'), el('p', 'empty', 'Yükleniyor…'));
-  const { data, error } = await sb.from('profiles').select('id, username, email, is_admin, banned, ban_reason, role_id, created_at').order('created_at', { ascending: false });
+  const { data, error } = await sb.from('profiles').select('id, username, email, is_admin, banned, ban_reason, ban_until, role_id, created_at').order('created_at', { ascending: false });
   if (tab !== 'members') return;
   if (error) { v.replaceChildren(el('h2', null, 'Üyeler'), el('p', 'empty', 'Üyeler okunamadı: ' + errMsg(error))); return; }
 
@@ -187,22 +288,16 @@ function memberRow(u) {
 
   const st = el('div');
   if (u.is_admin) { const p = el('span', 'pill adm'); p.append(el('i'), 'Admin'); st.append(p); }
-  else if (u.banned) { const p = el('span', 'pill bad'); p.append(el('i'), 'Banlı'); p.title = u.ban_reason || ''; st.append(p); }
+  else if (isBanActive(u)) { const p = el('span', 'pill bad'); p.append(el('i'), u.ban_until ? 'Süreli ban' : 'Süresiz ban'); p.title = (u.ban_reason || '') + ' · ' + banText(u); st.append(p); }
   else { const p = el('span', 'pill ok'); p.append(el('i'), 'Aktif'); st.append(p); }
 
   const acts = el('div', 'acts');
   if (u.id !== me.id) {
     if (!u.is_admin) {
-      const ban = el('button', 'btn btn-sm ' + (u.banned ? 'btn-ghost' : 'btn-danger'), u.banned ? 'Banı kaldır' : 'Banla');
+      const active = isBanActive(u);
+      const ban = el('button', 'btn btn-sm ' + (active ? 'btn-ghost' : 'btn-danger'), active ? 'Banı kaldır' : 'Banla');
       ban.type = 'button';
-      ban.onclick = async () => {
-        let reason = null;
-        if (!u.banned) { reason = prompt(`${u.username} neden banlanıyor? (isteğe bağlı)`, ''); if (reason === null) return; }
-        const { error } = await sb.rpc('mod_action', { target: u.id, act: u.banned ? 'unban' : 'ban', reason: reason || null });
-        if (error) return toast(errMsg(error), true);
-        toast(u.banned ? 'Ban kaldırıldı.' : 'Üye banlandı.');
-        viewMembers();
-      };
+      ban.onclick = async () => { if (await (active ? doUnban(u) : doBan(u))) viewMembers(); };
       acts.append(ban);
     }
     const adm = el('button', 'btn btn-sm btn-ghost', u.is_admin ? 'Adminliği al' : 'Admin yap');

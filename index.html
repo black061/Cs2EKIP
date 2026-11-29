@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=21">
+  <link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
   <div class="bg" aria-hidden="true"></div>
@@ -64,11 +64,22 @@
     <aside class="rail">
       <div class="brand"><span class="logo" data-icon="logo"></span><span>Yankı</span></div>
 
-      <div class="rail-head">
+      <div class="rail-tabs" role="tablist" aria-label="Bölüm">
+        <button type="button" role="tab" id="tabRooms" aria-selected="true"><span data-icon="volume"></span>Odalar</button>
+        <button type="button" role="tab" id="tabDms" aria-selected="false"><span data-icon="chat"></span>Mesajlar<b id="dmBadge" class="tab-badge" hidden>0</b></button>
+      </div>
+
+      <div class="rail-head" id="roomsHead">
         <h2>Odalar</h2>
         <button id="newRoom" class="icon-btn" aria-label="Yeni oda aç" title="Yeni oda aç"><span data-icon="plus"></span></button>
       </div>
       <nav id="roomList" class="rooms" aria-label="Odalar"></nav>
+
+      <div class="rail-head" id="dmHead" hidden>
+        <h2>Mesajlar</h2>
+        <button id="newDm" class="icon-btn" aria-label="Yeni mesaj" title="Yeni mesaj"><span data-icon="plus"></span></button>
+      </div>
+      <nav id="dmList" class="rooms" aria-label="Konuşmalar" hidden></nav>
 
       <div class="me">
         <div id="meAvatar" class="avatar avatar-sm"></div>
@@ -138,7 +149,61 @@
           </form>
         </aside>
       </section>
+
+      <!-- Mesajlar sekmesi -->
+      <section id="dm" class="dm">
+        <div id="dmEmpty" class="dm-empty">
+          <div class="dm-empty-ic" data-icon="chat"></div>
+          <h2>Mesajların</h2>
+          <p>Soldan bir konuşma seç ya da yeni bir mesaj başlat. Çevrimiçi biriyle yazışabilir, sesli arayabilirsin.</p>
+          <button id="dmEmptyNew" class="btn btn-primary" type="button">Yeni mesaj</button>
+        </div>
+        <div id="dmThread" class="dm-thread" hidden>
+          <header class="dm-head">
+            <div id="dmAvatar"></div>
+            <div class="dm-who"><strong id="dmName"></strong><span id="dmState"></span></div>
+            <button id="dmCall" class="btn btn-ghost" type="button" title="Sesli ara"><span data-icon="phone"></span><span>Sesli ara</span></button>
+          </header>
+          <button id="dmRoomPill" class="dm-pill" type="button" hidden></button>
+          <div id="dmMsgs" class="msgs dm-msgs" aria-live="polite"></div>
+          <form id="dmForm" class="composer" autocomplete="off">
+            <textarea id="dmInput" rows="1" maxlength="1000" placeholder="Mesaj yaz" aria-label="Mesaj"></textarea>
+            <button class="send" type="submit" aria-label="Gönder"><span data-icon="send"></span></button>
+          </form>
+        </div>
+      </section>
     </main>
+  </div>
+
+  <!-- ===== Yeni mesaj ===== -->
+  <dialog id="dmNewDlg" class="dlg">
+    <div class="form">
+      <h2>Yeni mesaj</h2>
+      <label class="field"><span>Kullanıcı ara</span><input id="dmSearch" type="search" maxlength="30" placeholder="Kullanıcı adı yaz" autocomplete="off"></label>
+      <div id="dmResults" class="dm-results"></div>
+      <div class="dlg-actions"><button type="button" class="btn btn-ghost" data-close>Kapat</button></div>
+    </div>
+  </dialog>
+
+  <!-- ===== Arama ekranı (gelen / giden) ===== -->
+  <div id="callScreen" class="call-screen" hidden role="alertdialog" aria-live="assertive" aria-labelledby="callTitle">
+    <div class="call-card">
+      <div class="call-avatar"><i></i><i></i><i></i><div id="callAvatar"></div></div>
+      <h2 id="callTitle"></h2>
+      <p id="callSub"></p>
+      <div class="call-btns">
+        <button id="callDecline" class="call-btn is-no" type="button" aria-label="Reddet"><span data-icon="hangup"></span><em>Reddet</em></button>
+        <button id="callAccept" class="call-btn is-yes" type="button" aria-label="Cevapla"><span data-icon="phone"></span><em>Cevapla</em></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Görüşme çubuğu ===== -->
+  <div id="callBar" class="call-bar" hidden>
+    <div id="callBarAvatar"></div>
+    <div class="call-bar-text"><strong id="callBarName"></strong><span id="callBarTime">Bağlanıyor…</span></div>
+    <button id="callMute" class="icon-btn" type="button" aria-label="Mikrofonu kapat" title="Mikrofon"><span data-icon="mic"></span></button>
+    <button id="callHang" class="icon-btn call-hang" type="button" aria-label="Aramayı bitir" title="Bitir"><span data-icon="hangup"></span></button>
   </div>
 
   <!-- ===== Oda oluştur ===== -->
@@ -162,19 +227,6 @@
         <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
         <button type="submit" class="btn btn-primary">Odayı aç</button>
       </div>
-    </form>
-  </dialog>
-
-  <!-- ===== Özel mesaj ===== -->
-  <dialog id="dmDlg" class="dlg dlg-wide dm-dlg">
-    <header class="dm-head">
-      <strong id="dmTitle">Özel mesaj</strong>
-      <button type="button" class="btn btn-ghost btn-xs" data-close>Kapat</button>
-    </header>
-    <div id="dmMsgs" class="msgs dm-msgs" aria-live="polite"></div>
-    <form id="dmForm" class="composer" autocomplete="off">
-      <textarea id="dmInput" rows="1" maxlength="1000" placeholder="Özel mesaj yaz" aria-label="Özel mesaj"></textarea>
-      <button class="send" type="submit" aria-label="Gönder"><span data-icon="send"></span></button>
     </form>
   </dialog>
 
@@ -331,6 +383,6 @@
     }, 5000);
   })();
 </script>
-  <script type="module" src="app.js?v=21"></script>
+  <script type="module" src="app.js?v=17"></script>
 </body>
 </html>
