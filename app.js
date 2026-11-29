@@ -1921,6 +1921,9 @@ function chatUserMenu(row, pt, btn) {
   let id = null;
   const uid = row && row.dataset.uid;
   if (uid) for (const [tab, pm] of participants) { if (pm.uid === uid && tab !== me.tab) { id = tab; break; } }
+  if (!id && row && row.dataset.name) {      // uid eşleşmediyse ada göre bul (kullanıcı odada ama kimliği farklı gelmiş olabilir)
+    for (const [tab, pm] of participants) { if (tab !== me.tab && pm.name === row.dataset.name && pm.uid !== me.uid) { id = tab; break; } }
+  }
   if (id) return openUserMenu(id, pt, btn, true);                       // odadaysa tam menü (hoparlör, ses seviyesi…)
   if (uid && uid !== me.uid) return openLobbyMenu({ uid, name: row.dataset.name || 'Kullanıcı' }, pt, btn, true);   // odada değilse
   openUserMenu(null, pt, btn, true);
