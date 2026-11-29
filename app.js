@@ -1,7 +1,18 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import * as CONFIG from './config.js';
+/* config.js bozuksa sayfa boş kalmasın: nedenini ekrana yaz */
+let CONFIG = {};
+// ?t= : tarayıcı önbelleğindeki eski config.js kullanılmasın
+try { CONFIG = await import('./config.js?t=' + Date.now()); }
+catch (err) {
+  const box = document.createElement('pre');
+  box.style.cssText = 'margin:24px;padding:16px;border-radius:12px;background:#2a0f1c;color:#ffb4c4;font:14px/1.6 monospace;white-space:pre-wrap';
+  box.textContent = 'config.js okunamadı: ' + ((err && err.message) || err) +
+    '\n\nconfig.js şu üç şeyi dışa aktarmalı ve JavaScript yazım hatası içermemeli:\n  export const SUPABASE_URL = "https://xxxx.supabase.co";\n  export const SUPABASE_ANON_KEY = "...";\n  export const ICE_SERVERS = [ ... ];';
+  document.body.append(box);
+  throw err;
+}
 const { SUPABASE_URL, SUPABASE_ANON_KEY } = CONFIG;
-const ICE_SERVERS = CONFIG.ICE_SERVERS;   // config.js'te yoksa sayfa boş kalmasın
+const ICE_SERVERS = CONFIG.ICE_SERVERS;
 
 /* ============================================================
    Yaklaşım
