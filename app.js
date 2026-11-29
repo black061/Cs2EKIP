@@ -102,6 +102,8 @@ const peers = new Map();           // tab -> { pc, audio, state, pending, remote
 const earlyIce = new Map();
 const participants = new Map();    // tab -> { name, muted, deafened, joinedAt }
 const volumes = new Map();
+// config.js'teki sunuculara ek olarak herkese açık STUN eklenir (TURN'ü config.js'e kendin yaz)
+const ICE_LIST = [...(Array.isArray(ICE_SERVERS) ? ICE_SERVERS : []), { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
 const urlParams = new URLSearchParams(location.search);
 let inviteRoomId = urlParams.get('oda');
 const inviteToken = urlParams.get('davet');   // tek kullanımlık misafir daveti
@@ -774,7 +776,7 @@ const signal = (to, kind, data) =>
   voiceCh && voiceCh.send({ type: 'broadcast', event: 'signal', payload: { from: me.tab, to, kind, data } });
 
 function createPeer(id, offerer = true) {
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4 });
+  const pc = new RTCPeerConnection({ iceServers: ICE_LIST, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4 });
   const audio = new Audio();
   audio.autoplay = true;
   audio.muted = deafened;
@@ -827,7 +829,7 @@ function createPeer(id, offerer = true) {
     audio.play().catch(() => {});
     watchStream(id, e.streams[0]);
   };
-  pc.oniceconnectionstatechange = () => console.info('[yanki] ICE', id.slice(0, 6), pc.iceConnectionState);
+  pc.oniceconnectionstatechange = () => { console.info('[yanki] ICE', id.slice(0, 6), pc.iceConnectionState); if (current) renderGrid(); };
   pc.onconnectionstatechange = () => {
     peer.state = pc.connectionState;
     console.info('[yanki] bağlantı', id.slice(0, 6), peer.state);
@@ -1123,7 +1125,10 @@ function renderGrid() {
 
     if (id !== me.tab) {
       const st = peers.get(id) && peers.get(id).state;
-      if (st && st !== 'connected') tile.append(el('div', 'tile-state', 'bağlanıyor…'));
+      if (st && st !== 'connected') {
+        const ice = peers.get(id).pc.iceConnectionState;
+        tile.append(el('div', 'tile-state', ice === 'failed' || st === 'failed' ? 'bağlanamadı · ağ engelliyor (TURN gerekir)' : `bağlanıyor… (${ice})`));
+      }
       const pg = el('div', 'tile-ping');
       pg.dataset.ping = id;
       tile.append(pg);
