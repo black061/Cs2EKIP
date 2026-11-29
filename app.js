@@ -70,7 +70,7 @@ const MODES = {
   studio: { bitrate: 256000, stereo: true },
 };
 const settings = Object.assign(
-  { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true },
+  { mode: 'normal', micId: '', speakerId: '', echo: true, noise: true, agc: true, gate: true },
   JSON.parse(localStorage.getItem('yanki-settings') || '{}'),
 );
 const saveSettings = () => localStorage.setItem('yanki-settings', JSON.stringify(settings));
@@ -432,7 +432,7 @@ function drawRing(id, c) {
    ============================================================ */
 async function getMic() {
   const studio = settings.mode === 'studio';
-  return navigator.mediaDevices.getUserMedia({
+  const raw = await navigator.mediaDevices.getUserMedia({
     audio: {
       deviceId: settings.micId ? { exact: settings.micId } : undefined,
       echoCancellation: studio ? false : settings.echo,
@@ -441,8 +441,71 @@ async function getMic() {
       channelCount: studio ? 2 : 1,
       sampleRate: 48000,
       sampleSize: 16,
+      // Chrome/Edge/Brave'e özel ek bastırma (desteklemeyenler yok sayar)
+      advanced: studio ? [] : [{
+        googHighpassFilter: true,
+        googNoiseSuppression: settings.noise,
+        googNoiseSuppression2: settings.noise,
+        googEchoCancellation: settings.echo,
+        googAutoGainControl: settings.agc,
+      }],
     },
   });
+  // Stüdyo modunda ses olduğu gibi gider
+  if (studio) return raw;
+  try { return processMic(raw); } catch { return raw; }
+}
+
+/* Konuşma modu: alçak frekans (uğultu/dip ses) filtresi + gürültü kapısı.
+   Sen konuşmuyorken mikrofon sessize alınır, konuşunca anında açılır. */
+const GATE_OPEN = 0.012;    // bu seviyenin üstü "konuşma" sayılır (artırırsan daha az ses alır)
+const GATE_CLOSE = 0.007;   // bu seviyenin altına inince kapanmaya başlar
+const GATE_HOLD_MS = 250;   // konuşma bittikten sonra kapanmadan önce bekleme
+function processMic(raw) {
+  const ctx = audioCtx();
+  const src = ctx.createMediaStreamSource(raw);
+
+  const hp = ctx.createBiquadFilter();     // 120 Hz altını kes (uğultu, masa/klavye gümbürtüsü)
+  hp.type = 'highpass'; hp.frequency.value = 120; hp.Q.value = 0.8;
+  const hp2 = ctx.createBiquadFilter();    // ikinci kat: daha dik kesim
+  hp2.type = 'highpass'; hp2.frequency.value = 120; hp2.Q.value = 0.8;
+  const lp = ctx.createBiquadFilter();     // 12 kHz üstündeki tıslamayı kes
+  lp.type = 'lowpass'; lp.frequency.value = 12000;
+
+  const gate = ctx.createGain();
+  const meter = ctx.createAnalyser();
+  meter.fftSize = 1024;
+  const dest = ctx.createMediaStreamDestination();
+
+  src.connect(hp); hp.connect(hp2); hp2.connect(lp);
+  lp.connect(meter);
+  if (settings.gate) { lp.connect(gate); gate.connect(dest); } else { lp.connect(dest); }
+
+  const buf = new Float32Array(meter.fftSize);
+  let open = false, lastLoud = 0;
+  const timer = setInterval(() => {
+    if (!settings.gate) return;
+    meter.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    const rms = Math.sqrt(sum / buf.length);
+    const now = performance.now();
+    if (rms > (open ? GATE_CLOSE : GATE_OPEN)) { lastLoud = now; }
+    const shouldOpen = now - lastLoud < GATE_HOLD_MS;
+    if (shouldOpen !== open) {
+      open = shouldOpen;
+      gate.gain.setTargetAtTime(open ? 1 : 0, ctx.currentTime, open ? 0.01 : 0.08);
+    }
+  }, 20);
+  gate.gain.value = 0;
+
+  const out = dest.stream;
+  out._cleanup = () => {
+    clearInterval(timer);
+    try { src.disconnect(); hp.disconnect(); hp2.disconnect(); lp.disconnect(); gate.disconnect(); } catch { /* yoksay */ }
+    raw.getTracks().forEach((t) => t.stop());
+  };
+  return out;
 }
 
 /* Opus ayarları: yüksek bitrate, FEC açık, DTX kapalı, isteğe bağlı stereo */
@@ -646,7 +709,7 @@ async function leaveRoom() {
   earlyIce.clear();
   if (voiceCh) { try { await voiceCh.untrack(); } catch { /* yoksay */ } sb.removeChannel(voiceCh); voiceCh = null; }
   if (chatCh) { sb.removeChannel(chatCh); chatCh = null; }
-  if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
+  if (localStream) { if (localStream._cleanup) localStream._cleanup(); localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
   unwatch(me.tab);
   canvases.clear();
   levels.clear();
@@ -847,6 +910,7 @@ $('#openSettings').onclick = async () => {
   $('#setEcho').checked = settings.echo;
   $('#setNoise').checked = settings.noise;
   $('#setAgc').checked = settings.agc;
+  $('#setGate').checked = settings.gate;
   settingsDlg.showModal();
 };
 $('#settingsForm').addEventListener('submit', async () => {
@@ -856,6 +920,7 @@ $('#settingsForm').addEventListener('submit', async () => {
   settings.echo = $('#setEcho').checked;
   settings.noise = $('#setNoise').checked;
   settings.agc = $('#setAgc').checked;
+  settings.gate = $('#setGate').checked;
   saveSettings();
   if (current) {
     const r = current;
