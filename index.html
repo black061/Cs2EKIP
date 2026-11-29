@@ -101,6 +101,7 @@
           <span id="meState">Çevrimiçi</span>
         </div>
         <a id="openAdmin" class="icon-btn" href="admin.html" aria-label="Yönetim paneli" title="Yönetim paneli" hidden><span data-icon="shield"></span></a>
+        <button id="installMenu" class="icon-btn" type="button" aria-label="Uygulamayı yükle" title="Uygulamayı yükle" hidden><span data-icon="download"></span></button>
         <button id="openSettings" class="icon-btn" aria-label="Ses ayarları" title="Ses ayarları"><span data-icon="sliders"></span></button>
         <button id="logout" class="icon-btn" aria-label="Çıkış yap" title="Çıkış yap"><span data-icon="logout"></span></button>
       </div>
@@ -469,6 +470,11 @@
       </label>
       <p class="hint">Gürültü ve gecikme ayarları odadayken anında uygulanır. Mikrofon, hoparlör ve kalite değişirse bağlantı yenilenir.</p>
 
+      <fieldset class="modes" id="installRow">
+        <legend>Uygulama</legend>
+        <button type="button" id="installSettings" class="btn btn-ghost"><span data-icon="download"></span> Uygulamayı yükle</button>
+        <small class="hint" id="installHint">Yankı’yı ana ekranına ekle; site gibi aynı hesapla açılır.</small>
+      </fieldset>
       <div class="dlg-actions">
         <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
         <button type="submit" class="btn btn-primary">Kaydet</button>
@@ -513,43 +519,65 @@
       var st = {}; try { st = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { st = {}; }
       function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { /* yoksay */ } }
       var standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
-      if (standalone) { st.installed = true; save(); return; }
-      if (st.installed) return;
       var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
       var deferred = null, shownAt = 0;
       var box = document.getElementById('installBanner'), hint = document.getElementById('ibHint');
       var yes = document.getElementById('ibInstall'), later = document.getElementById('ibLater');
+      var menuBtn = document.getElementById('installMenu'), setBtn = document.getElementById('installSettings'), setHint = document.getElementById('installHint');
+      var MSG_IOS = 'Paylaş simgesi → “Ana Ekrana Ekle”';
+      var MSG_OK = 'Ana ekrana ekle, hızlı aç.';
+      var MSG_MENU = 'Tarayıcı menüsünden “Uygulamayı yükle” ya da “Ana ekrana ekle”yi seç.';
+
+      if (standalone) {                                     // zaten uygulama olarak açık: seçenekleri gizle
+        st.installed = true; save();
+        if (menuBtn) menuBtn.hidden = true;
+        var row = document.getElementById('installRow'); if (row) row.hidden = true;
+        return;
+      }
+      if (menuBtn) menuBtn.hidden = false;                  // kalıcı seçenek: yan panelde simge + ayarlarda yazılı düğme
+
       function hide() { box.hidden = true; }
-      function snooze() {                                  // ilk kez 3 gün, sonra 7, sonra 14 gün sus
+      function snooze() {                                    // ilk kez 3 gün, sonra 7, sonra 14 gün sus
         st.count = (st.count || 0) + 1;
         st.snoozeUntil = Date.now() + (st.count < 2 ? 3 : st.count < 3 ? 7 : 14) * DAY;
         save(); hide();
       }
       function due() {
-        if (!box || st.installed) return false;
-        if (!deferred && !ios) return false;               // tarayıcı yüklemeyi desteklemiyorsa gösterme
+        if (st.installed) return false;
+        if (!deferred && !ios) return false;                 // tarayıcı yüklemeyi desteklemiyorsa kartı gösterme
         if (Date.now() < (st.snoozeUntil || 0)) return false;
         if (shownAt && Date.now() - shownAt < 30 * 60 * 1000) return false;
         if (document.querySelector('dialog[open], #callWin:not([hidden]), #callScreen:not([hidden])')) return false;   // konuşurken rahatsız etme
         return true;
       }
+      function paint(msg, canInstall) { hint.textContent = msg; yes.hidden = !canInstall; box.hidden = false; }
       function show() {
         if (!due()) return;
         shownAt = Date.now();
-        hint.textContent = ios && !deferred ? 'Paylaş simgesi → “Ana Ekrana Ekle”' : 'Ana ekrana ekle, hızlı aç.';
-        yes.hidden = ios && !deferred;                      // iOS’ta tek tuşla yükleme yok: yalnızca talimat
-        box.hidden = false;
+        paint(ios && !deferred ? MSG_IOS : MSG_OK, !!deferred);
+      }
+      function doInstall() {
+        if (!deferred) return;
+        var d = deferred; deferred = null;
+        d.prompt();
+        d.userChoice.then(function (r) { if (r && r.outcome === 'accepted') { st.installed = true; save(); hide(); } else snooze(); }).catch(snooze);
+      }
+      /* Elle yükle: simgeye ya da ayarlardaki düğmeye basınca (erteleme süresini yok sayar) */
+      function manual(fromSettings) {
+        st.installed = false; save();                        // eskiden yüklenip silindiyse tekrar yüklenebilsin
+        if (deferred) return doInstall();
+        var msg = ios ? MSG_IOS : MSG_MENU;
+        if (fromSettings && setHint) setHint.textContent = msg;
+        else paint(msg, false);
       }
       window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferred = e; });
-      window.addEventListener('appinstalled', function () { st.installed = true; save(); hide(); });
-      yes.addEventListener('click', function () {
-        if (!deferred) return;
-        deferred.prompt();
-        deferred.userChoice.then(function (r) { if (r && r.outcome === 'accepted') { st.installed = true; save(); hide(); } else snooze(); }).catch(snooze).then(function () { deferred = null; });
-      });
+      window.addEventListener('appinstalled', function () { st.installed = true; save(); hide(); if (menuBtn) menuBtn.hidden = true; var r = document.getElementById('installRow'); if (r) r.hidden = true; });
+      yes.addEventListener('click', doInstall);
       later.addEventListener('click', snooze);
-      setTimeout(show, 20000);                              // sayfa açıldıktan 20 sn sonra
-      setInterval(show, 5 * 60 * 1000);                     // sonra arada bir hatırlat (erteleme süresi dolduysa)
+      if (menuBtn) menuBtn.addEventListener('click', function () { manual(false); });
+      if (setBtn) setBtn.addEventListener('click', function () { manual(true); });
+      setTimeout(show, 20000);                               // sayfa açıldıktan 20 sn sonra
+      setInterval(show, 5 * 60 * 1000);                      // sonra arada bir hatırlat (erteleme süresi dolduysa)
     })();
   </script>
   <script type="module" src="app.js?v=26"></script>

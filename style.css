@@ -685,3 +685,6 @@ body.is-dragging .room-item { transition: background .1s; }
 @media (display-mode: standalone) { .install-banner { display: none; } }
 .install-banner .btn-primary { background: var(--amber); color: #2A1B00; backdrop-filter: none; font-weight: 700; }
 .install-banner .btn-primary:hover { background: #FFD16E; }
+
+#installSettings svg { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
+#installRow[hidden] { display: none; }
