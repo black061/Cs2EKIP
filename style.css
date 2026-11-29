@@ -315,7 +315,7 @@ svg { width: 1.25em; height: 1.25em; display: block; }
 .checks input { accent-color: var(--amber); width: 18px; height: 18px; }
 
 /* ---------- Bildirim ---------- */
-.toasts { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 50; width: min(440px, calc(100vw - 32px)); }
+.toasts { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 92; width: min(440px, calc(100vw - 32px)); }
 .toast {
   padding: 12px 16px; border-radius: 14px; background: var(--ink-4); border: 1px solid var(--line-2);
   box-shadow: 0 14px 40px rgba(0, 0, 0, .5); animation: toast-in .25s ease-out;
@@ -584,3 +584,71 @@ body.is-dragging .room-item { transition: background .1s; }
 .msg-head .msg-menu { margin-left: auto; width: 26px; height: 26px; opacity: 0; transition: opacity .15s; }
 .msg:hover .msg-menu, .msg-menu:focus-visible { opacity: 1; }
 @media (hover: none) { .msg-menu { opacity: 1; } }
+
+
+/* ===== Sekmeler: 3 adet ===== */
+.rail-tabs { grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px; }
+.rail-tabs button { font-size: 13px; gap: 5px; padding: 0 4px; }
+.rail-tabs button svg { width: 16px; height: 16px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.room-head-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.room-head-btns .btn svg { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
+
+/* ===== Üyeler ===== */
+.mem-side { padding: 6px 8px; display: grid; gap: 8px; align-content: start; color: var(--muted); font-size: 14px; }
+.mem-side h2 { margin: 0; font: 800 18px/1.2 var(--display); color: var(--text); }
+.mem-side p { margin: 0; }
+.mem-side b { color: #5EE6C8; }
+.members { height: 100%; min-height: 0; display: flex; flex-direction: column; width: min(860px, 100%); margin: 0 auto; padding: 20px 24px 0; }
+.stage:not(.view-members) > .members { display: none; }
+.stage.view-members > .home, .stage.view-members > .room, .stage.view-members > .dm { display: none !important; }
+.mem-head { display: grid; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.mem-head h2 { margin: 0; font: 800 34px/1.05 var(--display); letter-spacing: -.025em; }
+.mem-head .seg { margin: 0; }
+.mem-list { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 4px; padding: 10px 0 24px; }
+.mem-list-dlg { max-height: 320px; }
+.mem-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 14px; }
+.mem-row:hover { background: rgba(138, 124, 255, .10); }
+.mem-row .avatar { width: 42px; height: 42px; font-size: 19px; }
+.mem-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.mem-btn svg { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; }
+.mem-btn:disabled { opacity: .45; cursor: not-allowed; }
+.dm-invite-line { gap: 10px; }
+.dm-invite-line .btn-xs { margin-left: 4px; }
+
+/* ===== Gelen oda daveti ===== */
+.room-invite-card { position: fixed; z-index: 95; top: 68px; left: 50%; transform: translateX(-50%); width: min(380px, calc(100vw - 24px)); display: grid; gap: 4px; padding: 14px 16px; border-radius: 16px; background: var(--ink-3); border: 1px solid var(--amber); box-shadow: 0 18px 50px rgba(0, 0, 0, .55); }
+.room-invite-card span { color: var(--muted); }
+.ri-actions { display: flex; gap: 8px; margin-top: 8px; }
+
+/* ===== Özel arama penceresi ===== */
+.call-win { position: fixed; inset: 0; z-index: 88; display: flex; flex-direction: column; background: radial-gradient(80vmax 60vmax at 50% 0%, rgba(138, 124, 255, .25), transparent 70%), var(--ink); }
+.call-win[hidden] { display: none !important; }
+.cw-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.cw-head .avatar { width: 42px; height: 42px; font-size: 19px; }
+.cw-who { flex: 1; min-width: 0; display: grid; line-height: 1.2; }
+.cw-who strong { font: 800 20px/1.15 var(--display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-who span { font-size: 13px; color: #5EE6C8; font-variant-numeric: tabular-nums; }
+.cw-stage { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; display: grid; place-items: center; padding: 14px; }
+.cw-stage:fullscreen { background: #000; padding: 0; }
+#cwVideo { position: absolute; inset: 14px; width: calc(100% - 28px); height: calc(100% - 28px); object-fit: contain; background: #000; border-radius: 16px; }
+.cw-stage:fullscreen #cwVideo { inset: 0; width: 100%; height: 100%; border-radius: 0; }
+.cw-empty { display: grid; justify-items: center; gap: 16px; text-align: center; color: var(--muted); max-width: 360px; padding: 20px; }
+.cw-empty .avatar { width: 112px; height: 112px; font-size: 50px; box-shadow: 0 0 0 4px var(--ink), 0 0 0 6px #34D399, 0 0 40px rgba(52, 211, 153, .3); }
+.cw-empty p { margin: 0; }
+.cw-tools { position: absolute; top: 26px; right: 28px; display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 14px; background: rgba(20, 15, 43, .78); backdrop-filter: blur(8px); }
+.cw-vol { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.cw-vol svg { width: 18px; height: 18px; }
+.cw-vol input { width: 90px; }
+.cw-self { position: absolute; right: 28px; bottom: 28px; width: min(240px, 34vw); border-radius: 12px; overflow: hidden; border: 1px solid var(--line-2); background: #000; box-shadow: 0 12px 34px rgba(0, 0, 0, .55); }
+.cw-self video { display: block; width: 100%; }
+.cw-self span { position: absolute; left: 8px; bottom: 6px; font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(20, 15, 43, .78); }
+.cw-dock { flex: none; align-self: center; margin: 6px 0 calc(16px + env(safe-area-inset-bottom, 0px)); }
+#cwVideo[hidden] { display: none; }
+@media (max-width: 860px) {
+  .members { padding: 14px; }
+  .mem-row { flex-wrap: wrap; }
+  .mem-acts { width: 100%; justify-content: flex-start; }
+  .cw-self { width: 38vw; right: 18px; bottom: 18px; }
+  .room-invite-card { top: auto; bottom: 14px; }
+}

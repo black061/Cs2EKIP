@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=22">
+  <link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
   <div class="bg" aria-hidden="true"></div>
@@ -67,6 +67,7 @@
       <div class="rail-tabs" role="tablist" aria-label="Bölüm">
         <button type="button" role="tab" id="tabRooms" aria-selected="true"><span data-icon="volume"></span>Odalar</button>
         <button type="button" role="tab" id="tabDms" aria-selected="false"><span data-icon="chat"></span>Mesajlar<b id="dmBadge" class="tab-badge" hidden>0</b></button>
+        <button type="button" role="tab" id="tabMembers" aria-selected="false"><span data-icon="users"></span>Üyeler</button>
       </div>
 
       <div class="rail-head" id="roomsHead">
@@ -80,6 +81,12 @@
         <button id="newDm" class="icon-btn" aria-label="Yeni mesaj" title="Yeni mesaj"><span data-icon="plus"></span></button>
       </div>
       <nav id="dmList" class="rooms" aria-label="Konuşmalar" hidden></nav>
+
+      <div id="memSide" class="mem-side" hidden>
+        <h2>Üyeler</h2>
+        <p><b id="memOnlineCount">0</b> kişi şu an çevrimiçi.</p>
+        <p class="hint">Sağdaki ekrandan bir üyeyi sesli arayabilir, mesaj atabilir ya da bulunduğun sesli odaya ekleyebilirsin.</p>
+      </div>
 
       <div class="me">
         <div id="meAvatar" class="avatar avatar-sm"></div>
@@ -118,7 +125,10 @@
               <h2 id="roomTitle"></h2>
               <p id="roomMeta"></p>
             </div>
-            <button id="copyInvite" class="btn btn-ghost"><span data-icon="link"></span>Tek kullanımlık davet</button>
+            <div class="room-head-btns">
+              <button id="inviteMembers" class="btn btn-ghost" type="button"><span data-icon="userplus"></span>Üye davet et</button>
+              <button id="copyInvite" class="btn btn-ghost"><span data-icon="link"></span>Tek kullanımlık davet</button>
+            </div>
           </header>
 
           <div id="shares" class="shares" hidden></div>
@@ -172,6 +182,19 @@
           </form>
         </div>
       </section>
+
+      <!-- Üyeler sekmesi -->
+      <section id="members" class="members">
+        <header class="mem-head">
+          <h2>Üyeler</h2>
+          <div class="seg mem-seg" role="tablist" aria-label="Üye listesi">
+            <button type="button" role="tab" id="memTabOnline" aria-selected="true">Aktif üyeler</button>
+            <button type="button" role="tab" id="memTabAll" aria-selected="false">Tüm üyeler</button>
+          </div>
+          <label class="field"><span class="sr-only">Üye ara</span><input id="memSearch" type="search" maxlength="30" placeholder="Üye ara" autocomplete="off"></label>
+        </header>
+        <div id="memList" class="mem-list" aria-live="polite"></div>
+      </section>
     </main>
   </div>
 
@@ -202,9 +225,67 @@
   <div id="callBar" class="call-bar" hidden>
     <div id="callBarAvatar"></div>
     <div class="call-bar-text"><strong id="callBarName"></strong><span id="callBarTime">Bağlanıyor…</span></div>
+    <button id="callOpen" class="icon-btn" type="button" aria-label="Görüşme penceresini aç" title="Pencereyi aç"><span data-icon="expand"></span></button>
     <button id="callMute" class="icon-btn" type="button" aria-label="Mikrofonu kapat" title="Mikrofon"><span data-icon="mic"></span></button>
     <button id="callHang" class="icon-btn call-hang" type="button" aria-label="Aramayı bitir" title="Bitir"><span data-icon="hangup"></span></button>
   </div>
+
+  <!-- ===== Özel arama penceresi ===== -->
+  <div id="callWin" class="call-win" hidden role="dialog" aria-label="Sesli görüşme">
+    <header class="cw-head">
+      <div id="cwAvatar"></div>
+      <div class="cw-who"><strong id="cwName"></strong><span id="cwTime">Bağlanıyor…</span></div>
+      <button id="cwMin" class="icon-btn" type="button" aria-label="Küçült" title="Küçült"><span data-icon="minimize"></span></button>
+    </header>
+    <div id="cwStage" class="cw-stage">
+      <video id="cwVideo" autoplay playsinline hidden></video>
+      <div id="cwEmpty" class="cw-empty">
+        <div id="cwBig"></div>
+        <p id="cwHint">Henüz ekran paylaşımı yok. Aşağıdaki düğmeyle ekranını bu kişiye gönderebilirsin.</p>
+      </div>
+      <div id="cwTools" class="cw-tools" hidden>
+        <label class="cw-vol" title="Yayın sesi"><span data-icon="volume"></span><input id="cwVol" type="range" min="0" max="100" step="5" value="100" aria-label="Yayın sesi"></label>
+        <button id="cwFull" class="icon-btn" type="button" aria-label="Tam ekran" title="Tam ekran"><span data-icon="expand"></span></button>
+      </div>
+      <div id="cwSelf" class="cw-self" hidden><video id="cwSelfVideo" autoplay muted playsinline></video><span>Senin yayının</span></div>
+    </div>
+    <div class="cw-dock dock" role="toolbar" aria-label="Görüşme kontrolleri">
+      <button id="cwMute" class="dock-btn" type="button" aria-label="Mikrofonu kapat" title="Mikrofon"><span data-icon="mic"></span></button>
+      <button id="cwShare" class="dock-btn" type="button" aria-label="Ekran paylaş" title="Ekran paylaş"><span data-icon="screen"></span></button>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <button id="cwHang" class="dock-btn dock-leave" type="button" aria-label="Aramayı bitir"><span data-icon="hangup"></span><em>Bitir</em></button>
+    </div>
+  </div>
+
+  <!-- ===== Görüşmede ekran paylaş ===== -->
+  <dialog id="callShareDlg" class="dlg">
+    <form id="callShareForm" method="dialog" class="form">
+      <h2>Ekranını gönder</h2>
+      <p class="hint">Yayın yalnızca bu görüşmedeki kişiye gider. Başlayınca karşı tarafta otomatik olarak yeni bir ekran açılır.</p>
+      <fieldset class="modes">
+        <legend>Ne paylaşacaksın?</legend>
+        <label class="mode"><input type="radio" name="csurface" value="monitor" checked><span><strong>Tüm ekran</strong><small>Oyun sesini de göndermek için bunu seç ve sistem sesi kutusunu işaretle.</small></span></label>
+        <label class="mode"><input type="radio" name="csurface" value="window"><span><strong>Uygulama penceresi</strong><small>Tek bir program ya da oyun penceresi.</small></span></label>
+        <label class="mode"><input type="radio" name="csurface" value="browser"><span><strong>Tarayıcı sekmesi</strong><small>Sekme sesi de gider.</small></span></label>
+      </fieldset>
+      <label class="check-line"><input type="checkbox" id="callShareAudio"> <span>Ekran / sekme sesini de paylaş <small>(Chrome, Edge)</small></span></label>
+      <div class="dlg-actions">
+        <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
+        <button type="submit" class="btn btn-primary">Yayını başlat</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ===== Sesliye üye davet et ===== -->
+  <dialog id="memInviteDlg" class="dlg dlg-wide">
+    <div class="form">
+      <h2>Sesliye üye davet et</h2>
+      <p class="hint">Çevrimiçi üyelerden birini seç. Davet, özel mesaj olarak gider ve “Katıl” düğmesiyle odana girer.</p>
+      <label class="field"><span>Üye ara</span><input id="invSearch" type="search" maxlength="30" placeholder="Kullanıcı adı yaz" autocomplete="off"></label>
+      <div id="invList" class="dm-results mem-list-dlg"></div>
+      <div class="dlg-actions"><button type="button" class="btn btn-ghost" data-close>Kapat</button></div>
+    </div>
+  </dialog>
 
   <!-- ===== Oda oluştur ===== -->
   <dialog id="createDlg" class="dlg">
@@ -383,6 +464,6 @@
     }, 5000);
   })();
 </script>
-  <script type="module" src="app.js?v=25"></script>
+  <script type="module" src="app.js?v=26"></script>
 </body>
 </html>
