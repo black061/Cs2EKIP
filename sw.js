@@ -1,6 +1,6 @@
 /* Yankı servis çalışanı: uygulama kabuğunu önbelleğe alır, veri her zaman Supabase'ten canlı gelir.
    Önce ağ, olmazsa önbellek: güncelleme yayınladığında kullanıcılar hep son sürümü görür. */
-const CACHE = 'yanki-shell-v1';
+const CACHE = 'yanki-shell-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
