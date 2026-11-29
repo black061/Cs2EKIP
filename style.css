@@ -577,3 +577,6 @@ a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; c
 .room-user[draggable="true"], .tile[draggable="true"] { cursor: grab; }
 .room-item.drop-over { background: rgba(255, 194, 71, .14); outline: 2px dashed var(--amber); outline-offset: -2px; }
 body.is-dragging .room-item { transition: background .1s; }
+
+.msg .avatar, .msg-head strong { cursor: pointer; }
+.msg-head strong:hover { text-decoration: underline; }

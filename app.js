@@ -1678,7 +1678,7 @@ function promptBan(uid, name) {
   modAction(uid, 'ban', reason.trim(), until);
 }
 /* Sol listedeki (başka odadaki ya da bu odadaki) kullanıcı için menü */
-function openLobbyMenu(u, pt, btn) {
+function openLobbyMenu(u, pt, btn, chat = false) {
   closeMenu();
   const menu = el('div', 'menu'); menu.id = 'memberMenu'; menu.setAttribute('role', 'menu');
   const add = (label, fn, danger) => {
@@ -1693,6 +1693,11 @@ function openLobbyMenu(u, pt, btn) {
   if (can('mute')) add('Mikrofon susturmasını kaldır', () => modAction(u.uid, 'unmute'));
   if (can('kick')) add('Odadan at', () => modAction(u.uid, 'kick'));
   if (can('ban')) add('Banla…', () => promptBan(u.uid, u.name), true);
+  if (chat) {
+    menu.append(el('div', 'menu-sep'));
+    add('Sohbeti temizle (yalnızca bende)', () => clearChatView(false));
+    if (can('delete_messages')) add('Sohbeti herkes için temizle…', clearChatAll, true);
+  }
   document.body.append(menu);
   const r = pt ? { left: pt.x, bottom: pt.y } : btn.getBoundingClientRect();
   menu.style.top = Math.max(8, Math.min(r.bottom + (pt ? 0 : 6), window.innerHeight - menu.offsetHeight - 8)) + 'px';
@@ -1864,8 +1869,8 @@ function openUserMenu(id, pt, btn, chat = false) {
   menu.append(el('div', 'menu-title', id ? m.name : 'Sohbet'));
 
   if (id) {
-    if (localMuted.has(id)) add('Susturmayı kaldır (sesini aç)', () => setLocalMute(id, false));
-    else add('Sustur (yalnızca sen duymazsın)', () => setLocalMute(id, true));
+    if (localMuted.has(id)) add('Hoparlörü aç (sesini tekrar duy)', () => setLocalMute(id, false));
+    else add('Hoparlörü kapat (sesini yalnızca sen duymazsın)', () => setLocalMute(id, true));
     const row = el('label', 'menu-vol');
     row.append(el('span', null, 'Ses seviyesi'));
     const r = document.createElement('input');
@@ -1900,15 +1905,24 @@ function openUserMenu(id, pt, btn, chat = false) {
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
 }
 
-/* Sohbet alanında sağ tık: mesaj sahibine ait işlemler + temizleme */
+/* Sohbet alanında sağ tık / ad ya da avatara tık: kişinin işlem menüsü (odadaki kartıyla aynı) */
+function chatUserMenu(row, pt, btn) {
+  let id = null;
+  const uid = row && row.dataset.uid;
+  if (uid) for (const [tab, pm] of participants) { if (pm.uid === uid && tab !== me.tab) { id = tab; break; } }
+  if (id) return openUserMenu(id, pt, btn, true);                       // odadaysa tam menü (hoparlör, ses seviyesi…)
+  if (uid && uid !== me.uid) return openLobbyMenu({ uid, name: row.dataset.name || 'Kullanıcı' }, pt, btn, true);   // odada değilse
+  openUserMenu(null, pt, btn, true);
+}
 $('#msgs').addEventListener('contextmenu', (ev) => {
   ev.preventDefault(); ev.stopPropagation();
-  const row = ev.target.closest && ev.target.closest('.msg');
-  let id = null;
-  if (row && row.dataset.uid) {
-    for (const [tab, pm] of participants) { if (pm.uid === row.dataset.uid && tab !== me.tab) { id = tab; break; } }
-  }
-  openUserMenu(id, { x: ev.clientX, y: ev.clientY }, null, true);
+  chatUserMenu(ev.target.closest && ev.target.closest('.msg'), { x: ev.clientX, y: ev.clientY });
+});
+$('#msgs').addEventListener('click', (ev) => {
+  const hit = ev.target.closest && ev.target.closest('.msg .avatar, .msg-head strong');
+  if (!hit) return;
+  ev.stopPropagation();
+  chatUserMenu(hit.closest('.msg'), { x: ev.clientX, y: ev.clientY });
 });
 $('#btnClearChat').onclick = (ev) => { ev.stopPropagation(); openUserMenu(null, null, ev.currentTarget, true); };
 
