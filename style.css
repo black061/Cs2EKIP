@@ -566,3 +566,9 @@ a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; c
   .dm-msg { max-width: 86%; }
   .call-bar { right: 10px; left: 10px; bottom: 10px; }
 }
+
+.room-user { position: relative; border-radius: 8px; }
+.room-user.has-menu:hover { background: rgba(138, 124, 255, .12); color: var(--text); }
+.room-user-menu { margin-left: auto; width: 24px; height: 24px; opacity: 0; }
+.room-user:hover .room-user-menu, .room-user-menu:focus-visible { opacity: 1; }
+@media (hover: none) { .room-user-menu { opacity: 1; } }

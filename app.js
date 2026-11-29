@@ -468,7 +468,7 @@ function startLobby() {
       if (m && m.uid) online.add(m.uid);
       if (!m || !m.roomId) continue;
       if (!map.has(m.roomId)) map.set(m.roomId, []);
-      map.get(m.roomId).push({ tab: m.tab, name: m.name });
+      map.get(m.roomId).push({ tab: m.tab, name: m.name, uid: m.uid });
     }
     lobbyUsers = map;
     onlineUids = online;
@@ -521,6 +521,15 @@ function renderRooms() {
       for (const u of users) {
         const row = el('div', 'room-user');
         row.append(avatarEl(u.name), el('span', '', u.name));
+        if (u.uid && u.uid !== me.uid) {
+          row.classList.add('has-menu');
+          row.title = 'Sağ tıkla: işlemler';
+          row.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLobbyMenu(u, { x: ev.clientX, y: ev.clientY }); });
+          const mb = el('button', 'icon-btn room-user-menu'); mb.type = 'button'; mb.setAttribute('aria-label', `${u.name} için işlemler`);
+          mb.innerHTML = svg('more');
+          mb.onclick = (ev) => { ev.stopPropagation(); openLobbyMenu(u, null, mb); };
+          row.append(mb);
+        }
         ul.append(row);
       }
       item.append(ul);
@@ -1649,6 +1658,37 @@ document.addEventListener('click', closeMenu);
 document.addEventListener('contextmenu', closeMenu);
 window.addEventListener('resize', closeMenu);
 
+function promptBan(uid, name) {
+  const reason = prompt(`${name} neden banlanıyor? (isteğe bağlı)`, '');
+  if (reason === null) return;
+  const hrs = prompt('Kaç saat? (boş bırak = süresiz ban)', '');
+  if (hrs === null) return;
+  const h = Number(String(hrs).replace(',', '.'));
+  const until = hrs.trim() && h > 0 ? new Date(Date.now() + h * 3600e3).toISOString() : null;
+  modAction(uid, 'ban', reason.trim(), until);
+}
+/* Sol listedeki (başka odadaki ya da bu odadaki) kullanıcı için menü */
+function openLobbyMenu(u, pt, btn) {
+  closeMenu();
+  const menu = el('div', 'menu'); menu.id = 'memberMenu'; menu.setAttribute('role', 'menu');
+  const add = (label, fn, danger) => {
+    const b = el('button', 'menu-item' + (danger ? ' is-danger' : ''), label);
+    b.type = 'button'; b.setAttribute('role', 'menuitem');
+    b.onclick = (e) => { e.stopPropagation(); closeMenu(); fn(); };
+    menu.append(b);
+  };
+  menu.append(el('div', 'menu-title', u.name));
+  add('Özel mesaj gönder', () => openDm(u.uid, u.name));
+  if (can('mute')) add('Mikrofonunu kapat (herkes için sustur)', () => modAction(u.uid, 'mute'));
+  if (can('mute')) add('Mikrofon susturmasını kaldır', () => modAction(u.uid, 'unmute'));
+  if (can('kick')) add('Odadan at', () => modAction(u.uid, 'kick'));
+  if (can('ban')) add('Banla…', () => promptBan(u.uid, u.name), true);
+  document.body.append(menu);
+  const r = pt ? { left: pt.x, bottom: pt.y } : btn.getBoundingClientRect();
+  menu.style.top = Math.max(8, Math.min(r.bottom + (pt ? 0 : 6), window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+}
+
 async function modAction(target, act, reason, until) {
   const args = { target, act, room: current ? current.id : null, reason: reason || null };
   if (until) args.until_at = until;
@@ -1799,15 +1839,7 @@ function openUserMenu(id, pt, btn, chat = false) {
       if (can('mute')) add('Mikrofonunu kapat (herkes için sustur)', () => modAction(m.uid, 'mute'));
       if (can('mute')) add('Mikrofon susturmasını kaldır', () => modAction(m.uid, 'unmute'));
       if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
-      if (can('ban')) add('Banla…', () => {
-        const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
-        if (reason === null) return;
-        const hrs = prompt('Kaç saat? (boş bırak = süresiz ban)', '');
-        if (hrs === null) return;
-        const h = Number(String(hrs).replace(',', '.'));
-        const until = hrs.trim() && h > 0 ? new Date(Date.now() + h * 3600e3).toISOString() : null;
-        modAction(m.uid, 'ban', reason.trim(), until);
-      }, true);
+      if (can('ban')) add('Banla…', () => promptBan(m.uid, m.name), true);
     }
   }
   if (chat) {
