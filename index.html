@@ -98,12 +98,15 @@
             <button id="copyInvite" class="btn btn-ghost"><span data-icon="link"></span>Davet bağlantısı</button>
           </header>
 
+          <div id="shares" class="shares" hidden></div>
+
           <div id="grid" class="grid"></div>
 
           <div class="dock-wrap">
             <div class="dock" role="toolbar" aria-label="Ses kontrolleri">
               <button id="btnMute" class="dock-btn" aria-label="Mikrofonu kapat" title="Mikrofon"><span data-icon="mic"></span></button>
               <button id="btnDeafen" class="dock-btn" aria-label="Sesi kapat" title="Kulaklık"><span data-icon="headphones"></span></button>
+              <button id="btnShare" class="dock-btn" aria-label="Ekran paylaş" title="Ekran paylaş"><span data-icon="screen"></span></button>
               <span class="dock-sep" aria-hidden="true"></span>
               <button id="btnLeave" class="dock-btn dock-leave" aria-label="Odadan ayrıl"><span data-icon="hangup"></span><em>Ayrıl</em></button>
             </div>
@@ -149,6 +152,41 @@
     </form>
   </dialog>
 
+  <!-- ===== Ekran paylaş ===== -->
+  <dialog id="shareDlg" class="dlg">
+    <form id="shareForm" method="dialog" class="form">
+      <h2>Ekran paylaş</h2>
+      <fieldset class="modes">
+        <legend>Çözünürlük</legend>
+        <label class="mode">
+          <input type="radio" name="res" value="480">
+          <span><strong>480p</strong><small>Yavaş internet için. En az veri kullanır.</small></span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="res" value="720" checked>
+          <span><strong>720p HD</strong><small>Çoğu durum için dengeli kalite.</small></span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="res" value="1080">
+          <span><strong>1080p</strong><small>En net görüntü. Güçlü yükleme hızı ister.</small></span>
+        </label>
+      </fieldset>
+      <label class="field">
+        <span>Kare hızı</span>
+        <select id="shareFps">
+          <option value="15">15 fps · belge, sunum</option>
+          <option value="30">30 fps · genel kullanım</option>
+          <option value="60">60 fps · oyun, video</option>
+        </select>
+      </label>
+      <p class="hint">Devam edince tarayıcı neyi paylaşacağını soracak: tüm ekran, pencere ya da sekme. Her izleyici için ayrı veri gönderilir; izleyici sayısı arttıkça yükleme hızı gerekir.</p>
+      <div class="dlg-actions">
+        <button type="button" class="btn btn-ghost" data-close>Vazgeç</button>
+        <button type="submit" class="btn btn-primary">Yayını başlat</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- ===== Ses ayarları ===== -->
   <dialog id="settingsDlg" class="dlg dlg-wide">
     <form id="settingsForm" method="dialog" class="form">
@@ -176,6 +214,11 @@
         <label><input type="checkbox" id="setNoise"> Gürültü bastırma</label>
         <label><input type="checkbox" id="setAgc"> Otomatik ses seviyesi</label>
       </div>
+      <label class="field">
+        <span>Gürültü engelleme seviyesi: <b id="levelVal">100</b></span>
+        <input type="range" id="setLevel" min="0" max="100" step="5" value="100">
+        <small class="hint">100 en sert (arka plan sesi neredeyse hiç gitmez). Sesin kesiliyorsa düşür. 0 = sadece filtre.</small>
+      </label>
       <p class="hint">Odadaysan kaydettiğinde bağlantı yenilenir.</p>
 
       <div class="dlg-actions">

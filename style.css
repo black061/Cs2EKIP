@@ -365,3 +365,20 @@ svg { width: 1.25em; height: 1.25em; display: block; }
   .rings i:nth-child(4) { display: none; }
   * { transition-duration: .01ms !important; }
 }
+
+
+/* ===== Ekran paylaşımı ===== */
+.shares { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; padding: 14px 24px 0; }
+.share { position: relative; margin: 0; background: #000; border-radius: 16px; overflow: hidden; border: 1px solid var(--line-2); }
+.share video { display: block; width: 100%; max-height: 52vh; object-fit: contain; background: #000; }
+.share-cap {
+  position: absolute; left: 10px; bottom: 10px; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: rgba(20, 15, 43, .75); backdrop-filter: blur(8px);
+}
+.share-fs { position: absolute; right: 10px; top: 10px; background: rgba(20, 15, 43, .75); }
+.share-self {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 14px;
+  background: rgba(255, 194, 71, .10); border: 1px solid rgba(255, 194, 71, .45); grid-column: 1 / -1; font-weight: 600;
+}
+.dock-btn.is-live { background: var(--amber); color: #241a00; }
+.dock-btn.is-live:hover { background: #FFD27A; }
