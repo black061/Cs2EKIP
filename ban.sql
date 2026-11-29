@@ -29,6 +29,11 @@ language sql security definer set search_path = public as $$
 $$;
 grant execute on function public.refresh_my_ban() to authenticated;
 
+-- Kullanıcıyı başka odaya taşıma ("move") işlemine izin ver
+alter table public.admin_actions drop constraint if exists admin_actions_action_check;
+alter table public.admin_actions add constraint admin_actions_action_check
+  check (action in ('kick','mute','unmute','ban','unban','move'));
+
 -- mod_action: yeni "until_at" parametresi (ban süresi)
 drop function if exists public.mod_action(uuid, text, uuid, text);
 create or replace function public.mod_action(target uuid, act text, room uuid default null, reason text default null, until_at timestamptz default null)
@@ -37,7 +42,8 @@ declare t_admin boolean; t_pos int;
 begin
   if auth.uid() is null then raise exception 'Giriş gerekli'; end if;
   if target = auth.uid() then raise exception 'Bunu kendine uygulayamazsın'; end if;
-  if act not in ('kick','mute','unmute','ban','unban') then raise exception 'Geçersiz işlem'; end if;
+  if act not in ('kick','mute','unmute','ban','unban','move') then raise exception 'Geçersiz işlem'; end if;
+  if act = 'move' and not exists (select 1 from public.rooms where id = room) then raise exception 'Hedef oda bulunamadı'; end if;
   if not public.has_perm(case act when 'unmute' then 'mute' when 'unban' then 'ban' else act end) then
     raise exception 'Bu işlem için yetkin yok';
   end if;
@@ -48,8 +54,12 @@ begin
   from public.profiles p left join public.roles r on r.id = p.role_id where p.id = target;
   if not found then raise exception 'Üye bulunamadı'; end if;
   if t_admin then raise exception 'Yöneticiye bu işlem uygulanamaz'; end if;
-  if not public.is_admin() and t_pos >= public.my_position() then
-    raise exception 'Rolü seninkine eşit ya da yüksek birine bunu yapamazsın';
+  -- Sustur / odadan at: eşit rütbedekilere de uygulanabilir (üyeler birbirine yapabilir);
+  -- ban ve taşıma için hedefin rolü seninkinden düşük olmalı.
+  if not public.is_admin() and (
+       (act in ('kick','mute','unmute') and t_pos > public.my_position())
+    or (act not in ('kick','mute','unmute') and t_pos >= public.my_position())) then
+    raise exception 'Rolü seninkinden yüksek birine bunu yapamazsın';
   end if;
   if act in ('ban','unban') then
     update public.profiles
@@ -62,3 +72,8 @@ begin
   values (target, act, room, reason, case when act = 'ban' then mod_action.until_at end);
 end $$;
 grant execute on function public.mod_action(uuid, text, uuid, text, timestamptz) to authenticated;
+
+
+-- Yetkiler: "move" (taşıma) ayrı bir yetki. Üye rolü sustur + odadan at yapabilir; ban ve taşıma yetkili rollerde kalır.
+update public.roles set perms = (select array_agg(distinct x) from unnest(perms || '{kick,mute}'::text[]) x) where is_default;
+update public.roles set perms = (select array_agg(distinct x) from unnest(perms || '{move}'::text[]) x) where name in ('Moderatör','Yönetici');

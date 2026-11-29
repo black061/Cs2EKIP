@@ -15,6 +15,7 @@ const PERMS = [
   ['kick', 'Üyeleri odadan atabilir'],
   ['mute', 'Üyeleri susturabilir'],
   ['ban', 'Üyeleri banlayabilir'],
+  ['move', 'Üyeleri odalar arası taşıyabilir'],
   ['delete_messages', 'Mesaj silebilir'],
   ['manage_rooms', 'Oda silebilir'],
 ];

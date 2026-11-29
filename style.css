@@ -572,3 +572,8 @@ a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; c
 .room-user-menu { margin-left: auto; width: 24px; height: 24px; opacity: 0; }
 .room-user:hover .room-user-menu, .room-user-menu:focus-visible { opacity: 1; }
 @media (hover: none) { .room-user-menu { opacity: 1; } }
+
+/* Sürükle-bırak ile taşıma */
+.room-user[draggable="true"], .tile[draggable="true"] { cursor: grab; }
+.room-item.drop-over { background: rgba(255, 194, 71, .14); outline: 2px dashed var(--amber); outline-offset: -2px; }
+body.is-dragging .room-item { transition: background .1s; }
