@@ -1069,6 +1069,7 @@ function renderGrid() {
       mb.innerHTML = svg('more');
       mb.onclick = (ev) => { ev.stopPropagation(); openMemberMenu(mb, m); };
       ring.append(mb);
+      tile.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openMemberMenu(null, m, { x: ev.clientX, y: ev.clientY }); });
     }
 
     if (id !== me.tab) {
@@ -1438,14 +1439,15 @@ $('#shareForm').addEventListener('submit', () => {
    ============================================================ */
 function closeMenu() { const m = document.getElementById('memberMenu'); if (m) m.remove(); }
 document.addEventListener('click', closeMenu);
+document.addEventListener('contextmenu', closeMenu);
 window.addEventListener('resize', closeMenu);
 
 async function modAction(target, act, reason) {
   const { error } = await sb.rpc('mod_action', { target, act, room: current ? current.id : null, reason: reason || null });
   if (error) return toast(error.message || 'İşlem yapılamadı.', true);
-  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', ban: 'Üye banlandı.' }[act] || 'Tamam.');
+  toast({ kick: 'Üye odadan çıkarıldı.', mute: 'Üyenin mikrofonu kapatıldı.', unmute: 'Susturma kaldırıldı.', ban: 'Üye banlandı.' }[act] || 'Tamam.');
 }
-function openMemberMenu(btn, m) {
+function openMemberMenu(btn, m, pt) {
   closeMenu();
   const menu = el('div', 'menu');
   menu.id = 'memberMenu';
@@ -1457,7 +1459,8 @@ function openMemberMenu(btn, m) {
     menu.append(b);
   };
   menu.append(el('div', 'menu-title', m.name));
-  if (can('mute')) add('Mikrofonunu kapat', () => modAction(m.uid, 'mute'));
+  if (can('mute')) add('Mikrofonunu kapat (sustur)', () => modAction(m.uid, 'mute'));
+  if (can('mute')) add('Susturmayı kaldır', () => modAction(m.uid, 'unmute'));
   if (can('kick')) add('Odadan at', () => modAction(m.uid, 'kick'));
   if (can('ban')) add('Banla…', () => {
     const reason = prompt(`${m.name} neden banlanıyor? (isteğe bağlı)`, '');
@@ -1465,8 +1468,8 @@ function openMemberMenu(btn, m) {
     modAction(m.uid, 'ban', reason.trim());
   }, true);
   document.body.append(menu);
-  const r = btn.getBoundingClientRect();
-  menu.style.top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  const r = pt ? { left: pt.x, bottom: pt.y } : btn.getBoundingClientRect();
+  menu.style.top = Math.max(8, Math.min(r.bottom + (pt ? 0 : 6), window.innerHeight - menu.offsetHeight - 8)) + 'px';
   menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
 }
 
@@ -1488,7 +1491,7 @@ function startChat(room) {
     .channel(`chat:${room.id}`)
     .on('postgres_changes',
       { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${room.id}` },
-      (p) => { if (current && current.id === room.id) addMessage(p.new); })
+      (p) => { if (current && current.id === room.id) addMessage(p.new, true); })
     .subscribe();
 
   sb.from('messages')
@@ -1502,7 +1505,7 @@ function startChat(room) {
       lastMsg = null;
       if (error) { toast('Mesajlar yüklenemedi.', true); return; }
       const rows = (data || []).reverse();
-      rows.forEach((m) => addMessage(m));
+      rows.forEach((m) => addMessage(m, false));
       if (!rows.length && !box.children.length) {
         box.append(el('p', 'msgs-empty', 'Henüz mesaj yok. İlk mesajı sen yaz.'));
       }
@@ -1510,7 +1513,34 @@ function startChat(room) {
     });
 }
 
-function addMessage(m) {
+/* ---------- @etiket ---------- */
+const knownNames = new Set();
+const escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const mentionsMe = (body) => {
+  if (/(^|\s)@(herkes|everyone)(?![\p{L}\p{N}_])/iu.test(body)) return true;
+  return !!me.name && new RegExp(`(^|\\s)@${escRe(me.name)}(?![\\p{L}\\p{N}_])`, 'iu').test(body);
+};
+function lineEl(body) {
+  const p = el('p', 'msg-line');
+  participants.forEach((p) => { if (p.name) knownNames.add(p.name); });
+  const names = [...knownNames, 'herkes', 'everyone'].filter(Boolean).sort((a, b) => b.length - a.length);
+  const re = names.length ? new RegExp(`(^|\\s)(@(?:${names.map(escRe).join('|')}))(?![\\p{L}\\p{N}_])`, 'giu') : null;
+  let i = 0;
+  if (re) {
+    for (const mt of body.matchAll(re)) {
+      const start = mt.index + mt[1].length;
+      if (start > i) p.append(document.createTextNode(body.slice(i, start)));
+      const tag = el('span', 'mention' + (mt[2].slice(1).toLowerCase() === (me.name || '').toLowerCase() || /^@(herkes|everyone)$/i.test(mt[2]) ? ' is-me' : ''), mt[2]);
+      p.append(tag);
+      i = start + mt[2].length;
+    }
+  }
+  if (i < body.length) p.append(document.createTextNode(body.slice(i)));
+  if (mentionsMe(body)) p.classList.add('is-mention');
+  return p;
+}
+
+function addMessage(m, live = false) {
   if (seen.has(m.id)) return;
   seen.add(m.id);
   const box = $('#msgs');
@@ -1518,9 +1548,11 @@ function addMessage(m) {
   if (empty) empty.remove();
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const t = new Date(m.created_at);
+  knownNames.add(m.username);
+  if (live && m.user_id !== me.uid && mentionsMe(m.body)) toast(`${m.username} seni etiketledi`);
 
   if (lastMsg && lastMsg.uid === m.user_id && t - lastMsg.time < 5 * 60 * 1000) {
-    lastMsg.body.append(el('p', 'msg-line', m.body));
+    lastMsg.body.append(lineEl(m.body));
     lastMsg.time = t;
   } else {
     const row = el('div', 'msg' + (m.user_id === me.uid ? ' is-me' : ''));
@@ -1529,7 +1561,7 @@ function addMessage(m) {
     const time = el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
     time.dateTime = t.toISOString();
     head.append(el('strong', '', m.username), time);
-    body.append(head, el('p', 'msg-line', m.body));
+    body.append(head, lineEl(m.body));
     row.append(avatarEl(m.username), body);
     box.append(row);
     lastMsg = { uid: m.user_id, time: t, body };
@@ -1548,10 +1580,59 @@ chatInput.addEventListener('keydown', (e) => {
     $('#chatForm').requestSubmit();
   }
 });
+/* @ yazınca odadaki kişileri öner */
+const mentionBox = el('div', 'mention-list'); mentionBox.hidden = true; mentionBox.setAttribute('role', 'listbox');
+$('#chatForm').append(mentionBox);
+let mentionItems = [], mentionIdx = 0, mentionAt = -1;
+function mentionClose() { mentionBox.hidden = true; mentionItems = []; mentionAt = -1; }
+function mentionPick(name) {
+  const v = chatInput.value, caret = chatInput.selectionStart;
+  chatInput.value = v.slice(0, mentionAt) + '@' + name + ' ' + v.slice(caret);
+  const pos = mentionAt + name.length + 2;
+  chatInput.setSelectionRange(pos, pos);
+  mentionClose();
+  chatInput.focus();
+}
+function mentionUpdate() {
+  const caret = chatInput.selectionStart;
+  const mt = /(^|\s)@([^\s@]*)$/.exec(chatInput.value.slice(0, caret));
+  if (!mt) return mentionClose();
+  const q = mt[2].toLowerCase();
+  const names = new Set();
+  participants.forEach((p) => { if (p.name && p.uid !== me.uid) names.add(p.name); });
+  const all = ['herkes', ...names];
+  mentionItems = all.filter((n) => n.toLowerCase().startsWith(q) || n.toLowerCase().includes(q)).slice(0, 6);
+  if (!mentionItems.length) return mentionClose();
+  mentionAt = caret - mt[2].length - 1;
+  mentionIdx = Math.min(mentionIdx, mentionItems.length - 1);
+  mentionBox.replaceChildren();
+  mentionItems.forEach((n, i) => {
+    const b = el('button', 'mention-item' + (i === mentionIdx ? ' is-active' : ''), '@' + n);
+    b.type = 'button'; b.setAttribute('role', 'option');
+    b.onmousedown = (ev) => { ev.preventDefault(); mentionPick(n); };
+    mentionBox.append(b);
+  });
+  mentionBox.hidden = false;
+}
+chatInput.addEventListener('input', () => { mentionIdx = 0; mentionUpdate(); });
+chatInput.addEventListener('click', mentionUpdate);
+chatInput.addEventListener('blur', () => setTimeout(mentionClose, 120));
+chatInput.addEventListener('keydown', (e) => {
+  if (mentionBox.hidden) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    mentionIdx = (mentionIdx + (e.key === 'ArrowDown' ? 1 : -1) + mentionItems.length) % mentionItems.length;
+    mentionUpdate();
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault(); e.stopImmediatePropagation();
+    mentionPick(mentionItems[mentionIdx]);
+  } else if (e.key === 'Escape') { mentionClose(); }
+}, true);
 $('#chatForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const body = chatInput.value.trim();
   if (!body || !current) return;
+  mentionClose();
   chatInput.value = '';
   chatInput.style.height = 'auto';
   const { data, error } = await sb

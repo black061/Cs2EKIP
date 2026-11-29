@@ -450,3 +450,13 @@ a.icon-btn { display: inline-grid; place-items: center; text-decoration: none; c
 .meter { height: 8px; border-radius: 999px; background: var(--ink); border: 1px solid var(--line-2); overflow: hidden; }
 .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #34D399, #FFC247 75%, #FF5A5F); transition: width .05s linear; }
 .meter i.hot { filter: saturate(1.3); }
+
+/* @etiket */
+.composer { position: relative; }
+.mention { color: var(--amber); background: rgba(255, 190, 60, .14); border-radius: 6px; padding: 0 4px; font-weight: 600; }
+.mention.is-me { background: rgba(255, 190, 60, .3); }
+.msg-line.is-mention { background: rgba(255, 190, 60, .09); border-left: 3px solid var(--amber); padding-left: 8px; border-radius: 4px; }
+.mention-list { position: absolute; left: 16px; right: 16px; bottom: calc(100% - 8px); z-index: 20; display: grid; gap: 2px; padding: 6px; border-radius: 14px; background: var(--ink-3); border: 1px solid var(--line-2); box-shadow: 0 18px 50px rgba(0, 0, 0, .55); }
+.mention-list[hidden] { display: none; }
+.mention-item { text-align: left; border: 0; background: transparent; color: inherit; padding: 9px 12px; border-radius: 9px; font-weight: 500; cursor: pointer; }
+.mention-item:hover, .mention-item.is-active { background: var(--ink-4); }
