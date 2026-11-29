@@ -2017,6 +2017,13 @@ function addMessage(m, live = false) {
     const time = el('time', '', t.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }));
     time.dateTime = t.toISOString();
     head.append(el('strong', '', m.username), time);
+    if (m.user_id !== me.uid) {
+      const mb = el('button', 'icon-btn msg-menu'); mb.type = 'button';
+      mb.title = 'Kullanıcı işlemleri'; mb.setAttribute('aria-label', `${m.username} için işlemler`);
+      mb.innerHTML = svg('more');
+      mb.onclick = (ev) => { ev.stopPropagation(); chatUserMenu(mb.closest('.msg'), null, mb); };
+      head.append(mb);
+    }
     body.append(head, lineEl(m.body));
     row.append(avatarEl(m.username), body);
     box.append(row);

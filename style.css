@@ -580,3 +580,7 @@ body.is-dragging .room-item { transition: background .1s; }
 
 .msg .avatar, .msg-head strong { cursor: pointer; }
 .msg-head strong:hover { text-decoration: underline; }
+
+.msg-head .msg-menu { margin-left: auto; width: 26px; height: 26px; opacity: 0; transition: opacity .15s; }
+.msg:hover .msg-menu, .msg-menu:focus-visible { opacity: 1; }
+@media (hover: none) { .msg-menu { opacity: 1; } }
