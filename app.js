@@ -2472,16 +2472,15 @@ async function startMicTest() {
 $('#setMic').addEventListener('change', startMicTest);
 settingsDlg.addEventListener('close', stopMicTest);
 
-let rec = null;                    // süren kayıt / çalma
+let rec = null;                    // süren canlı dinleme testi
+const REC_LABEL = 'Sesimi canlı dinle (test)';
 function stopRecTest() {
   const r = rec;
   rec = null;
-  $('#micRecBtn').textContent = 'Sesimi test et (5 sn kaydet, dinle)';
+  $('#micRecBtn').textContent = REC_LABEL;
   if (!r) return;
-  clearTimeout(r.timer);
-  try { if (r.mr && r.mr.state !== 'inactive') r.mr.stop(); } catch { /* yoksay */ }
+  if (r.player) { r.player.pause(); r.player.srcObject = null; }
   if (r.mic) stopMic(r.mic);
-  if (r.player) { r.player.pause(); URL.revokeObjectURL(r.player.src); }
 }
 /* Penceredeki (henüz kaydedilmemiş) ayarlarla mikrofonu açar */
 async function openTestMic() {
@@ -2504,27 +2503,19 @@ $('#micRecBtn').onclick = async () => {
     const mic = await openTestMic();
     if (rec !== r || !settingsDlg.open) { stopMic(mic); if (rec === r) stopRecTest(); return; }
     r.mic = mic;
-    const chunks = [];
-    r.mr = new MediaRecorder(mic);
-    r.mr.ondataavailable = (e) => chunks.push(e.data);
-    r.mr.onstop = () => {
-      stopMic(r.mic); r.mic = null;
-      if (rec !== r) return;
-      r.player = new Audio(URL.createObjectURL(new Blob(chunks, { type: r.mr.mimeType })));
-      if ($('#setSpk').value && r.player.setSinkId) r.player.setSinkId($('#setSpk').value).catch(() => {});
-      r.player.onended = stopRecTest;
-      btn.textContent = 'Kaydın çalınıyor… (durdurmak için bas)';
-      r.player.play().catch(stopRecTest);
-    };
-    r.mr.start();
-    btn.textContent = 'Kaydediliyor… konuş, klavyeye bas (5 sn)';
-    r.timer = setTimeout(() => r.mr.stop(), 5000);
+    r.player = new Audio();
+    r.player.srcObject = mic;
+    r.player.volume = Number($('#setMaster').value) / 100;
+    if ($('#setSpk').value && r.player.setSinkId) await r.player.setSinkId($('#setSpk').value).catch(() => {});
+    await r.player.play();
+    btn.textContent = 'Canlı dinleniyor… (durdurmak için bas)';
   } catch (err) {
     console.warn('[yanki] mikrofon testi', err);
     stopRecTest();
     toast('Mikrofon testi başlatılamadı. Mikrofon iznini kontrol et.', true);
   }
 };
+$('#setMaster').addEventListener('input', (e) => { if (rec && rec.player) rec.player.volume = Number(e.target.value) / 100; });
 settingsDlg.addEventListener('close', stopRecTest);
 
 /* Bas-konuş: tuşa basılıyken mikrofon açık, bırakınca kapanır */
