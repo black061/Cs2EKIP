@@ -741,10 +741,33 @@ class YankiGate extends AudioWorkletProcessor {
   constructor() {
     super();
     this.c = { off: true };
-    this.buf = new Float32Array(Math.round(sampleRate * 0.025));
+    this.buf = new Float32Array(Math.round(sampleRate * 0.06));
+    this.dec = Math.round(sampleRate / 8000); this.dn = 0; this.ds = 0;
+    this.win = new Float32Array(384); this.wi = 0; this.fresh = 0;
+    this.voiced = 0; this.since = 1e9;
     this.i = 0; this.g = 0; this.env = 0; this.floor = 0.004;
     this.open = false; this.loud = 0; this.hold = 0; this.alive = true;
     this.port.onmessage = (e) => { if (e.data === 'stop') this.alive = false; else this.c = e.data; };
+  }
+  // İnsan sesi (ünlüler) düzenli tekrar eder (70-400 Hz); alkış, tuş, öksürük, mikrofona dokunma etmez
+  periodicity() {
+    const W = 384, N = 192, x = this.x || (this.x = new Float32Array(W));
+    for (let k = 0; k < W; k++) x[k] = this.win[(this.wi + k) % W];
+    let lo = 1e9, hi = 0;                                  // tuş vuruşu: enerji tek noktada toplanır, ses gibi sürmez
+    for (let a = W - 192; a < W; a += 64) {
+      let e = 0; for (let k = a; k < a + 64; k++) e += x[k] * x[k];
+      lo = Math.min(lo, e); hi = Math.max(hi, e);
+    }
+    if (lo < hi * 0.08) return 0;
+    let dipped = false, best = 0;
+    for (let lag = 3; lag <= 114; lag++) {
+      let xy = 0, xx = 0, yy = 0;
+      for (let k = W - N; k < W; k++) { const p = x[k], q = x[k - lag]; xy += p * q; xx += p * p; yy += q * q; }
+      const r = xy / (Math.sqrt(xx * yy) + 1e-12);
+      if (r < 0.3) dipped = true;
+      else if (dipped && lag >= 20 && r > best) best = r;
+    }
+    return best;
   }
   process(inputs, outputs) {
     const inp = inputs[0][0], out = outputs[0];
@@ -761,9 +784,24 @@ class YankiGate extends AudioWorkletProcessor {
       openTh = Math.max(openTh, this.floor * c.mult);
       closeTh = Math.max(closeTh, this.floor * c.mult * 0.65);
     }
-    if (this.open ? this.env > closeTh : rms > openTh) {   // açılırken anlık seviye: tıkırtı uzamış sayılmaz
+    if (c.voice) {
+      if (inp) for (let k = 0; k < n; k++) {
+        this.ds += inp[k];
+        if (++this.dn === this.dec) { this.win[this.wi] = this.ds / this.dec; this.wi = (this.wi + 1) % 384; this.ds = 0; this.dn = 0; this.fresh++; }
+      }
+      this.since += dt;
+      if (this.fresh >= 80) {                                  // her 10 ms'de bir bak
+        this.fresh = 0;
+        this.voiced = this.env > openTh * 0.5 && this.periodicity() > 0.45 ? this.voiced + 1 : 0;
+        if (this.voiced >= 3) this.since = 0;                  // ~30 ms süren titreşim = konuşma
+      }
+    }
+    // Konuşma modu: açılmak için insan sesi gerekir; 250 ms boyunca duyulmazsa gürültü sürse de kapanır
+    const speech = !c.voice || this.since < (this.open ? 250 : 15);
+    if (!speech) { this.loud = 0; this.open = false; }
+    else if (this.open ? this.env > closeTh : (c.voice ? this.env > openTh * 0.5 : rms > openTh)) {
       this.loud += dt;
-      if (this.open || this.loud >= c.minMs) { this.open = true; this.hold = c.hold; }
+      if (this.open || c.voice || this.loud >= c.minMs) { this.open = true; this.hold = c.hold; }
     } else {
       this.loud = 0;
       if (this.open && (this.hold -= dt) <= 0) this.open = false;
@@ -796,7 +834,8 @@ function loadGate(ctx) {
 }
 const gateConfig = () => ({
   off: lvl() === 0, openTh: gateOpen(), closeTh: gateClose(), hold: gateHold(), mult: floorMult(),
-  closed: closedGain(), smart: settings.smartGate !== false, minMs: lerp(8, 28, lvl()),
+  voice: settings.voiceOnly !== false,
+  closed: settings.voiceOnly !== false ? 0 : closedGain(), smart: settings.smartGate !== false, minMs: lerp(8, 28, lvl()),
 });
 
 function processMic(raw) {
@@ -2333,6 +2372,7 @@ $('#openSettings').onclick = async () => {
   if ($('#setLevel')) { $('#setLevel').value = settings.level; $('#levelVal').textContent = settings.level; }
   $('#setSmart').checked = settings.smartGate !== false;
   $('#setMsInName').checked = settings.msInName === true;
+  $('#setVoiceOnly').checked = settings.voiceOnly !== false;
   $('#setUltra').checked = !!settings.ultra;
   $('#setJitter').value = String(settings.jitter || 0);
   $('#setMicGain').value = settings.micGain; $('#micGainVal').textContent = settings.micGain;
@@ -2355,6 +2395,7 @@ $('#settingsForm').addEventListener('submit', async () => {
   settings.agc = $('#setAgc').checked;
   settings.smartGate = $('#setSmart').checked;
   settings.msInName = $('#setMsInName').checked;
+  settings.voiceOnly = $('#setVoiceOnly').checked;
   settings.ultra = $('#setUltra').checked;
   settings.jitter = Number($('#setJitter').value);
   settings.level = Number($('#setLevel').value);
