@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=23">
+  <link rel="stylesheet" href="style.css?v=25">
 </head>
 <body>
   <div class="bg" aria-hidden="true"></div>
@@ -457,14 +457,15 @@
         <small class="hint">Arka plan sesi hâlâ geliyorsa 100'e çek. Sesin kesiliyorsa düşür. 0 = kapı kapalı, sadece filtre.</small>
       </label>
       <div class="checks">
+        <label><input type="checkbox" id="setMsInName"> Ms değerimi adımın sonunda göster</label>
         <label><input type="checkbox" id="setSmart"> Akıllı gürültü kapısı (ortamın sürekli sesini öğrenip keser)</label>
         <label><input type="checkbox" id="setUltra"> Ultra düşük gecikme (ses işleme zinciri kapalı; akıllı kapı ve seviye çalışmaz, yalnızca tarayıcının kendi gürültü engelleme ayarı kalır)</label>
       </div>
       <label class="field">
         <span>Ses gecikmesi</span>
         <select id="setJitter">
-          <option value="0">En düşük gecikme (önerilen)</option>
-          <option value="40">Dengeli (ses cızırdıyorsa)</option>
+          <option value="0">En düşük gecikme</option>
+          <option value="40">Dengeli (önerilen)</option>
           <option value="100">Kararlı (zayıf internet)</option>
         </select>
       </label>
@@ -591,6 +592,6 @@
       setInterval(show, 5 * 60 * 1000);                      // sonra arada bir hatırlat (erteleme süresi dolduysa)
     })();
   </script>
-  <script type="module" src="app.js?v=26"></script>
+  <script type="module" src="app.js?v=29"></script>
 </body>
 </html>

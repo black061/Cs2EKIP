@@ -695,3 +695,11 @@ body.is-dragging .room-item { transition: background .1s; }
 .install-mini:hover, .install-mini:focus-visible { background: var(--ink-4); }
 .install-mini svg { width: 18px; height: 18px; }
 @media (display-mode: standalone) { .install-mini { display: none; } }
+
+/* ===== İzleyici kalite seçimi ===== */
+.share-q { padding: 5px 8px; font-size: 12px; font-weight: 600; border-radius: 9px; border: 1px solid var(--line-2); background: var(--ink-2); color: var(--text); cursor: pointer; }
+.share:fullscreen { border: 0; border-radius: 0; display: grid; }
+.share:fullscreen video, .shares[data-watch] .share:fullscreen video, .shares.has-focus .share:fullscreen video { width: 100%; height: 100vh; max-height: 100vh; }
+
+.tile-name .name-ping { font: 600 12px/1 var(--body); font-variant-numeric: tabular-nums; }
+.tile-name:has(.name-ping) { overflow: visible; }

@@ -91,7 +91,7 @@ function toast(msg, isError = false) {
 
 /* ---------- Ayarlar ---------- */
 const MODES = {
-  normal: { bitrate: 128000, stereo: false },
+  normal: { bitrate: 64000, stereo: false },
   studio: { bitrate: 256000, stereo: true },
 };
 const savedSettings = JSON.parse(localStorage.getItem('yanki-settings') || '{}');
@@ -102,6 +102,10 @@ const settings = Object.assign(
   savedSettings,
 );
 const saveSettings = () => localStorage.setItem('yanki-settings', JSON.stringify(settings));
+// v4: sıfır ses tamponu dalgalanmada cızırtı yapıyordu → bir kereliğine 40 ms
+if (!settings.v4) { if (!Number(settings.jitter)) settings.jitter = 40; settings.v4 = true; try { saveSettings(); } catch { /* yoksay */ } }
+// v5: yayın çözünürlüğü bir kereliğine 1080p'ye alınır (sonra seçimin hatırlanır)
+if (!settings.v5) { settings.shareRes = 1080; settings.v5 = true; try { saveSettings(); } catch { /* yoksay */ } }
 // v3: gürültü kapısı eski varsayılanda (90) kısık konuşmayı ve cümle sonlarını kesiyordu → bir kereliğine düşür
 if (!settings.v3) { settings.level = Math.min(Number(settings.level ?? 90), 40); settings.v3 = true; try { saveSettings(); } catch { /* yoksay */ } }
 
@@ -134,6 +138,7 @@ let screenStream = null;           // kendi ekran paylaşımımız
 const shareEls = new Map();        // katılımcı -> <video>
 const watching = new Set();        // izlediğim yayınların sahipleri (tab)
 let focusId = null;                // büyütülen yayın
+const viewQuality = new Map();     // yayıncı (tab) -> benim seçtiğim kalite; 0 = kaynak
 const localMuted = new Set();      // yalnızca benim tarafımda susturduğum kişiler (tab)
 let whisperWith = null;            // özel aramadaki kişi (tab)
 let whisperCalling = null;         // aradığım, henüz cevap vermeyen kişi
@@ -610,8 +615,8 @@ let actx = null;
 function audioCtx() {
   if (!actx) {
     const AC = window.AudioContext || window.webkitAudioContext;
-    // 'interactive' = en düşük ses gecikmesi
-    try { actx = new AC({ latencyHint: 'interactive', sampleRate: 48000 }); } catch { actx = new AC(); }
+    // 'balanced' = biraz daha büyük tampon; oyun işlemciyi yorarken cızırtı riski azalır
+    try { actx = new AC({ latencyHint: 'balanced', sampleRate: 48000 }); } catch { actx = new AC(); }
   }
   if (actx.state === 'suspended') actx.resume();
   return actx;
@@ -797,15 +802,15 @@ function tuneOpus(sdp) {
   if (!m) return sdp;
   const pt = m[1];
   const params =
-    `minptime=10;useinbandfec=1;usedtx=0;stereo=${+stereo};sprop-stereo=${+stereo};` +
+    `minptime=20;useinbandfec=1;usedtx=0;stereo=${+stereo};sprop-stereo=${+stereo};` +
     `maxaveragebitrate=${bitrate};maxplaybackrate=48000;cbr=0`;
   // Her ses bölümü (mikrofon + ekran sesi) için ayrı ayrı uygula
   sdp = sdp.replace(/a=ptime:\d+\r\n/g, '').replace(/a=maxptime:\d+\r\n/g, '');
   const re = new RegExp(`a=fmtp:${pt} [^\\r\\n]*`, 'g');
   if (re.test(sdp)) sdp = sdp.replace(re, `a=fmtp:${pt} ${params}`);
   else sdp = sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=fmtp:${pt} ${params}`);
-  // 10 ms'lik küçük paketler = daha düşük gecikme
-  return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:10\r\na=maxptime:20`);
+  // 20 ms'lik paketler: yarı yarıya az paket, zayıf hatta daha az kesilme
+  return sdp.replace(new RegExp(`a=rtpmap:${pt} opus/48000/2`, 'g'), (x) => `${x}\r\na=ptime:20\r\na=maxptime:40`);
 }
 function tuneVideo(sdp) {
   const start = 'x-google-start-bitrate=1800;x-google-min-bitrate=300;x-google-max-bitrate=12000';
@@ -920,7 +925,10 @@ function createPeer(id, offerer = true) {
       clearTimeout(peer.dcTimer); redoCount.delete(id); missingSince.delete(id);
       tuneSenders(pc);
       if (screenStream) applyVideoParams(peer);
-      if (watching.has(id)) signal(id, 'watch', { on: true });   // yeniden bağlanınca izlemeye devam
+      if (watching.has(id)) {                                    // yeniden bağlanınca izlemeye devam
+        signal(id, 'watch', { on: true });
+        signal(id, 'quality', { q: viewQuality.get(id) || 0 });
+      }
     }
     if (peer.state === 'disconnected') {
       clearTimeout(peer.dcTimer);
@@ -975,7 +983,7 @@ async function pollStats() {
       });
       if (pair && pair.currentRoundTripTime != null) {
         const rawRtt = pair.currentRoundTripTime * 1000;
-        p.rttMin = p.rttMin == null ? rawRtt : Math.min(rawRtt, p.rttMin + 0.5);   // taban gecikme
+        p.rttMin = p.rttMin == null ? rawRtt : Math.min(rawRtt, p.rttMin + 0.25);   // taban gecikme
         p.rttEma = p.rttEma == null ? rawRtt : p.rttEma * 0.6 + rawRtt * 0.4;      // zıplamayı yumuşat
         p.rtt = Math.round(p.rttEma);
         const lc = locals.get(pair.localCandidateId);
@@ -984,15 +992,42 @@ async function pollStats() {
       if (screenStream && p.watching && p.vloss != null) {
         const sc = p.brScale || 1;
         let ns = sc;
-        const bloat = p.rtt != null && p.rttMin != null && p.rtt > p.rttMin + 45;   // yükleme hattı doldu: ping şişiyor
-        if (p.vloss > 0.02 || bloat || (p.rtt != null && p.rtt > 200)) { ns = Math.max(0.2, sc * 0.8); p.calm = 0; }
-        else if (p.vloss < 0.005 && (p.calm = (p.calm || 0) + 1) >= 4) { ns = Math.min(1, sc * 1.08); p.calm = 0; }
+        const bloat = p.rttMin != null && pair && pair.currentRoundTripTime * 1000 > p.rttMin + 45;   // yükleme hattı doldu: ping şişiyor
+        if (p.vloss > 0.02 || bloat || (p.rtt != null && p.rtt > 200)) { if (Date.now() - (p.lastCut || 0) >= 2000) { ns = Math.max(0.2, sc * 0.75); p.lastCut = Date.now(); } p.calm = 0; }
+        else if (p.vloss < 0.005 && (p.calm = (p.calm || 0) + 1) >= 8) { ns = Math.min(1, sc * 1.08); p.calm = 0; }
         if (Math.abs(ns - sc) > 0.01) { p.brScale = ns; applyVideoParams(p); }
       }
       paintPing(id, p);
     } catch { /* yoksay */ }
   }
+  paintOwnPing();
   paintShareStats();
+}
+
+/* Kendi ms'im: bağlı olduğum kişilerle gecikmenin ortalaması */
+let serverRtt = null, serverRttAt = 0;
+async function measureServer() {
+  if (Date.now() - serverRttAt < 5000) return;               // 5 sn'de bir ölç
+  serverRttAt = Date.now();
+  const t0 = performance.now();
+  try {
+    await fetch(`${String(SUPABASE_URL).replace(/\/$/, '')}/auth/v1/health`, { mode: 'no-cors', cache: 'no-store' });
+    serverRtt = Math.round(performance.now() - t0);
+  } catch { serverRtt = null; }
+  if (current) paintOwnPing();
+}
+function paintOwnPing() {
+  if (settings.msInName !== true) return;
+  const list = [...peers.values()].filter((p) => p.state === 'connected' && p.rtt != null);
+  const rtt = list.length ? Math.round(list.reduce((t, p) => t + p.rtt, 0) / list.length) : null;
+  const alone = participants.size <= 1;
+  if (alone) measureServer();
+  const n = document.querySelector(`[data-ping="${CSS.escape(me.tab)}"]`);
+  if (!n) return;
+  const value = alone ? serverRtt : rtt;
+  if (value == null) { n.textContent = ''; return; }
+  n.textContent = ` · ${value} ms${alone ? ' (sunucu)' : ''}`;
+  n.dataset.q = value <= 60 ? 'good' : value <= 130 ? 'mid' : 'bad';
 }
 
 function setReceiverDelay(r) {
@@ -1120,6 +1155,11 @@ async function onSignal({ from, to, kind, data }) {
       // Karşı taraf yayınımı izlemeye başladı / bıraktı: izlemeyen (ya da izni olmayan) kişiye veri göndermiyoruz
       const peer = peers.get(from);
       if (peer) { peer.watching = !!data.on && shareOk(from); applyVideoParams(peer); renderShares(); }
+    } else if (kind === 'quality') {
+      // İzleyici yayın açıkken çözünürlük seçti: yalnızca ona giden görüntü değişir
+      const peer = peers.get(from);
+      const q = Number(data && data.q);
+      if (peer) { peer.viewQ = [480, 720, 1080].includes(q) ? q : 0; applyVideoParams(peer); }
     } else if (kind === 'redo') {
       if (me.tab > from) { if (peers.has(from)) closePeer(from); startCall(from); }
     } else if (kind === 'whisper') {
@@ -1157,7 +1197,7 @@ async function joinRoom(room) {
     current = room;
     joinedAt = Date.now();
     clearInterval(statsTimer);
-    statsTimer = setInterval(pollStats, 2000);
+    statsTimer = setInterval(pollStats, 1000);
     muted = false; deafened = false; premute = false;
     pttHeld = false;
     if (settings.ptt) { muted = true; localStream.getAudioTracks().forEach((t) => (t.enabled = false)); }
@@ -1329,7 +1369,13 @@ function renderGrid() {
       };
       tile.append(vol);
     }
+    if (id === me.tab && settings.msInName === true) {
+      const own = el('span', 'tile-ping name-ping');
+      own.dataset.ping = id;
+      tile.querySelector('.tile-name').append(own);
+    }
     grid.append(tile);
+    if (id === me.tab) paintOwnPing();
     const pe = peers.get(id);
     if (pe) paintPing(id, pe);
   }
@@ -1413,7 +1459,7 @@ async function applyVideoParams(peer) {
   const fps = motion ? 60 : 30;
   const st = (track.getSettings && track.getSettings()) || {};
   const srcW = st.width || 1920, srcH = st.height || 1080;
-  const capH = resCap(shareRes);                           // seçilen çözünürlük (yönetici tavanını aşamaz)
+  const capH = Math.min(resCap(shareRes), peer.viewQ || Infinity);   // yayıncının seçimi + bu izleyicinin isteği
   const scale = srcH > capH ? srcH / capH : 1;
   // Hedef bitrate ekran boyutuna ve kare hızına göre otomatik; ağ yetmezse tarayıcı kendisi düşürür
   const base = ((srcW / scale) * (srcH / scale) * fps * (motion ? 0.085 : 0.12)) / 1000;
@@ -1427,7 +1473,8 @@ async function applyVideoParams(peer) {
   e.maxBitrate = kbps * 1000;
   e.maxFramerate = fps;
   e.scaleResolutionDownBy = scale;
-  p.degradationPreference = motion ? 'maintain-framerate' : 'maintain-resolution';
+  // 1080p'de çözünürlük korunur (hat yetmezse kare hızı düşer); 720p/480p'de akıcılık korunur
+  p.degradationPreference = motion && capH < 1080 ? 'maintain-framerate' : 'maintain-resolution';
   try { await peer.vsender.setParameters(p); } catch {
     delete p.degradationPreference;
     try { await peer.vsender.setParameters(p); } catch { /* yoksay */ }
@@ -1475,7 +1522,7 @@ async function startShare(focus, withAudio, surface = 'monitor', to = null, res 
     cursor: 'always',                 // imleç görüntünün içinde gider (hareket akıcı görünür)
   };
   const aud = withAudio
-    ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true }
+    ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true, restrictOwnAudio: true }
     : false;
   const attempts = [
     // Seçilen yüzey ipucu olarak verilir; "Tüm ekran" için sekme zorlaması olmaz
@@ -1529,6 +1576,7 @@ function setWatching(id, on) {
   if (on) watching.add(id);
   else { watching.delete(id); if (focusId === id) focusId = null; }
   signal(id, 'watch', { on });
+  if (on) signal(id, 'quality', { q: viewQuality.get(id) || 0 });
   renderShares();
 }
 
@@ -1608,12 +1656,22 @@ function renderShares() {
     v.play().catch(() => {});
     const fs = el('button', 'icon-btn'); fs.type = 'button'; fs.title = 'Tam ekran'; fs.setAttribute('aria-label', 'Tam ekran');
     fs.innerHTML = svg('expand');
-    fs.onclick = () => { if (v.requestFullscreen) v.requestFullscreen(); };
+    fs.onclick = () => {                         // kartı tam ekran yap: kalite ve ses ayarı da erişilebilir kalsın
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (card.requestFullscreen) card.requestFullscreen().catch(() => {});
+      else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+    };
     const foc = el('button', 'btn btn-ghost btn-xs', id === focusId ? 'Küçült' : 'Büyüt'); foc.type = 'button';
     foc.onclick = () => { focusId = id === focusId ? null : id; renderShares(); };
     const stop = el('button', 'btn btn-ghost btn-xs', 'İzlemeyi bırak'); stop.type = 'button';
     stop.onclick = () => setWatching(id, false);
-    const ctrl = el('div', 'share-ctrl'); ctrl.append(foc, stop, fs);
+    const q = el('select', 'share-q');
+    q.title = 'Yayın kalitesi';
+    q.setAttribute('aria-label', `${m.name} yayın kalitesi`);
+    for (const [val, text] of [[0, 'Kaynak'], [1080, '1080p'], [720, '720p'], [480, '480p']]) q.add(new Option(text, String(val)));
+    q.value = String(viewQuality.get(id) || 0);
+    q.onchange = () => { viewQuality.set(id, Number(q.value)); signal(id, 'quality', { q: Number(q.value) }); };
+    const ctrl = el('div', 'share-ctrl'); ctrl.append(foc, stop, q, fs);
     v.ondblclick = fs.onclick;
 
     const vol = document.createElement('input');    // bu yayının sesi
@@ -2189,6 +2247,7 @@ $('#openSettings').onclick = async () => {
   $('#setAgc').checked = settings.agc;
   if ($('#setLevel')) { $('#setLevel').value = settings.level; $('#levelVal').textContent = settings.level; }
   $('#setSmart').checked = settings.smartGate !== false;
+  $('#setMsInName').checked = settings.msInName === true;
   $('#setUltra').checked = !!settings.ultra;
   $('#setJitter').value = String(settings.jitter || 0);
   $('#setMicGain').value = settings.micGain; $('#micGainVal').textContent = settings.micGain;
@@ -2210,6 +2269,7 @@ $('#settingsForm').addEventListener('submit', async () => {
   settings.noise = $('#setNoise').checked;
   settings.agc = $('#setAgc').checked;
   settings.smartGate = $('#setSmart').checked;
+  settings.msInName = $('#setMsInName').checked;
   settings.ultra = $('#setUltra').checked;
   settings.jitter = Number($('#setJitter').value);
   settings.level = Number($('#setLevel').value);
@@ -2230,6 +2290,7 @@ $('#settingsForm').addEventListener('submit', async () => {
   } else {
     // Gürültü seviyesi ve gecikme ayarı odadan çıkmadan anında uygulanır
     if (localStream && localStream._update) localStream._update();
+    renderGrid();
     peers.forEach((p) => p.pc.getReceivers().forEach(setReceiverDelay));
     peers.forEach((p) => { p.audio.volume = peerVol(p.id); applyVideoParams(p); });
     renderShares();
@@ -2929,7 +2990,7 @@ async function doCallShare(surface, withAudio, res = 1080) {
   if (!c || !c.pc) return;
   const capH = resCap(res);
   const vid = { width: { ideal: resW(capH) }, height: { ideal: capH }, frameRate: { ideal: 30, max: 60 }, cursor: 'always' };
-  const aud = withAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true } : false;
+  const aud = withAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, sampleRate: 48000, suppressLocalAudioPlayback: true, restrictOwnAudio: true } : false;
   let stream;
   const attempts = [
     { video: { ...vid, displaySurface: surface }, audio: aud, selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: 'include' },
@@ -2975,7 +3036,7 @@ async function boostCallShare(c) {
       const srcH = (s.track.getSettings && s.track.getSettings().height) || capH;
       p.encodings[0].scaleResolutionDownBy = srcH > capH ? srcH / capH : 1;
       p.encodings[0].maxBitrate = capH <= 480 ? 1200000 : capH <= 720 ? 3000000 : 6000000;
-      p.degradationPreference = 'maintain-framerate';
+      p.degradationPreference = capH < 1080 ? 'maintain-framerate' : 'maintain-resolution';
       await s.setParameters(p);
     } catch { /* yoksay */ }
   }
