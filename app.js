@@ -108,6 +108,8 @@ if (!settings.v4) { if (!Number(settings.jitter)) settings.jitter = 40; settings
 if (!settings.v5) { settings.shareRes = 1080; settings.v5 = true; try { saveSettings(); } catch { /* yoksay */ } }
 // v3: gürültü kapısı eski varsayılanda (90) kısık konuşmayı ve cümle sonlarını kesiyordu → bir kereliğine düşür
 if (!settings.v3) { settings.level = Math.min(Number(settings.level ?? 90), 40); settings.v3 = true; try { saveSettings(); } catch { /* yoksay */ } }
+// v6: "her sesi almasın": kapı seviyesi bir kereliğine en az 60
+if (!settings.v6) { settings.level = Math.max(Number(settings.level) || 0, 60); settings.v6 = true; try { saveSettings(); } catch { /* yoksay */ } }
 
 /* ---------- Durum ---------- */
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -693,6 +695,7 @@ async function getMic() {
     audio: {
       deviceId: settings.micId ? { exact: settings.micId } : undefined,
       echoCancellation: studio ? false : settings.echo,
+      voiceIsolation: studio ? false : settings.noise,   // destekleyen cihazlarda konuşmayı ortamdan ayırır
       noiseSuppression: studio ? false : settings.noise,
       autoGainControl: studio ? false : settings.agc,
       channelCount: studio ? 2 : 1,
@@ -713,6 +716,7 @@ async function getMic() {
     try { raw.getAudioTracks()[0].contentHint = 'speech'; } catch { /* yoksay */ }
     return raw;
   }
+  try { await loadGate(audioCtx()); } catch { /* eski tarayıcı: yedek yöntem */ }
   try { return processMic(raw); } catch { return raw; }
 }
 
@@ -724,11 +728,77 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const lvl = () => Math.min(100, Math.max(0, Number(settings.level ?? 90))) / 100;
 const gateOpen = () => lerp(0.004, 0.05, lvl());          // en düşük açılma eşiği (mutlak)
 const gateClose = () => gateOpen() * 0.6;
-const gateHold = () => lerp(420, 160, lvl());              // konuşma bitince kapı kaç ms açık kalsın
+const gateHold = () => lerp(500, 250, lvl());              // konuşma bitince kapı kaç ms açık kalsın
 const cutoff = () => lerp(80, 260, lvl());                 // alçak ses kesimi (Hz)
 const hiCut = () => lerp(12000, 6500, lvl());              // yüksek ses kesimi (Hz)
 const floorMult = () => lerp(1.8, 5.5, lvl());             // ortam gürültüsünün kaç katı = konuşma
 const closedGain = () => (lvl() >= 0.6 ? 0 : 0.12);        // kapalıyken kalan ses
+/* Gürültü kapısı ses iş parçacığında çalışır: oyun açıkken / sekme arkadayken zamanlayıcı gibi yavaşlamaz.
+   Kısa tıkırtıları (klavye, fare) elemek için sesin ~20 ms sürmesini ister; ses 25 ms geciktirilir,
+   böylece kelimenin başı kırpılmaz. */
+const GATE_CODE = `
+class YankiGate extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.c = { off: true };
+    this.buf = new Float32Array(Math.round(sampleRate * 0.025));
+    this.i = 0; this.g = 0; this.env = 0; this.floor = 0.004;
+    this.open = false; this.loud = 0; this.hold = 0; this.alive = true;
+    this.port.onmessage = (e) => { if (e.data === 'stop') this.alive = false; else this.c = e.data; };
+  }
+  process(inputs, outputs) {
+    const inp = inputs[0][0], out = outputs[0];
+    const n = out[0].length, c = this.c, dt = (n / sampleRate) * 1000;
+    let sum = 0;
+    if (inp) for (let k = 0; k < n; k++) sum += inp[k] * inp[k];
+    const rms = Math.sqrt(sum / n);
+    this.env += (rms - this.env) * (rms > this.env ? 0.5 : 0.15);
+    if (this.env < this.floor) this.floor += (this.env - this.floor) * 0.07;
+    else if (!this.open) this.floor += (this.env - this.floor) * 0.001;
+    this.floor = Math.min(this.floor, 0.06);
+    let openTh = c.openTh, closeTh = c.closeTh;
+    if (c.smart) {
+      openTh = Math.max(openTh, this.floor * c.mult);
+      closeTh = Math.max(closeTh, this.floor * c.mult * 0.65);
+    }
+    if (this.open ? this.env > closeTh : rms > openTh) {   // açılırken anlık seviye: tıkırtı uzamış sayılmaz
+      this.loud += dt;
+      if (this.open || this.loud >= c.minMs) { this.open = true; this.hold = c.hold; }
+    } else {
+      this.loud = 0;
+      if (this.open && (this.hold -= dt) <= 0) this.open = false;
+    }
+    const target = c.off || this.open ? 1 : c.closed;
+    const step = 1 - Math.exp(-1 / (sampleRate * (target > this.g ? 0.004 : 0.05)));
+    for (let k = 0; k < n; k++) {
+      const delayed = this.buf[this.i];
+      this.buf[this.i] = inp ? inp[k] : 0;
+      this.i = (this.i + 1) % this.buf.length;
+      this.g += (target - this.g) * step;
+      for (const ch of out) ch[k] = delayed * this.g;
+    }
+    return this.alive;
+  }
+}
+registerProcessor('yanki-gate', YankiGate);
+`;
+let gateModule = null, gateReady = false;
+function loadGate(ctx) {
+  if (!gateModule) {
+    gateModule = (async () => {
+      const url = URL.createObjectURL(new Blob([GATE_CODE], { type: 'application/javascript' }));
+      try { await ctx.audioWorklet.addModule(url); gateReady = true; }
+      catch (err) { console.warn('[yanki] gürültü kapısı yedek yönteme geçti', err); }
+      finally { URL.revokeObjectURL(url); }
+    })();
+  }
+  return gateModule;
+}
+const gateConfig = () => ({
+  off: lvl() === 0, openTh: gateOpen(), closeTh: gateClose(), hold: gateHold(), mult: floorMult(),
+  closed: closedGain(), smart: settings.smartGate !== false, minMs: lerp(8, 28, lvl()),
+});
+
 function processMic(raw) {
   const ctx = audioCtx();
   const src = ctx.createMediaStreamSource(raw);
@@ -745,12 +815,24 @@ function processMic(raw) {
 
   src.connect(pre); pre.connect(hp); hp.connect(hp2); hp2.connect(lp);
   lp.connect(meter);
-  lp.connect(gate); gate.connect(dest);       // kapı her zaman bağlı; seviye 0 ise hiç kapanmaz
+  // Sınırlayıcı: ani yüksek sesler patlama / cızırtı yapmasın
+  const limit = ctx.createDynamicsCompressor();
+  limit.threshold.value = -6; limit.knee.value = 3; limit.ratio.value = 12; limit.attack.value = 0.003; limit.release.value = 0.15;
+  let node = null;
+  if (gateReady) {
+    try {
+      node = new AudioWorkletNode(ctx, 'yanki-gate', { outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
+      node.port.postMessage(gateConfig());
+    } catch { node = null; }
+  }
+  if (node) { lp.connect(node); node.connect(limit); gate.disconnect(); }
+  else { lp.connect(gate); gate.connect(limit); }
+  limit.connect(dest);
   gate.gain.value = lvl() === 0 ? 1 : 0;
 
   const buf = new Float32Array(meter.fftSize);
   let open = lvl() === 0, lastLoud = 0, floor = 0.004;
-  const timer = setInterval(() => {
+  const timer = node ? null : setInterval(() => {          // yalnızca yedek yöntem
     if (lvl() === 0) {
       if (!open) { open = true; gate.gain.setTargetAtTime(1, ctx.currentTime, 0.01); }
       return;
@@ -784,11 +866,14 @@ function processMic(raw) {
   try { out.getAudioTracks()[0].contentHint = 'speech'; } catch { /* yoksay */ }
   out._update = () => {                         // ayar değişince bağlantıyı yenilemeden uygula
     tune();
+    if (node) node.port.postMessage(gateConfig());
     pre.gain.setTargetAtTime(Number(settings.micGain ?? 100) / 100, ctx.currentTime, 0.01);
     if (lvl() === 0) gate.gain.setTargetAtTime(1, ctx.currentTime, 0.01);
   };
   out._cleanup = () => {
     clearInterval(timer);
+    if (node) { node.port.postMessage('stop'); node.disconnect(); }
+    limit.disconnect();
     try { src.disconnect(); pre.disconnect(); hp.disconnect(); hp2.disconnect(); lp.disconnect(); gate.disconnect(); } catch { /* yoksay */ }
     raw.getTracks().forEach((t) => t.stop());
   };
