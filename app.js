@@ -108,6 +108,8 @@ if (!settings.v4) { if (!Number(settings.jitter)) settings.jitter = 40; settings
 if (!settings.v5) { settings.shareRes = 1080; settings.v5 = true; try { saveSettings(); } catch { /* yoksay */ } }
 // v3: gürültü kapısı eski varsayılanda (90) kısık konuşmayı ve cümle sonlarını kesiyordu → bir kereliğine düşür
 if (!settings.v3) { settings.level = Math.min(Number(settings.level ?? 90), 40); settings.v3 = true; try { saveSettings(); } catch { /* yoksay */ } }
+// v7: çok katı gürültü engelleme: bir kereliğine hepsi açılır, seviye 100
+if (!settings.v7) { Object.assign(settings, { level: 100, voiceOnly: true, smartGate: true, noise: true, echo: true, agc: true, ultra: false, v7: true }); try { saveSettings(); } catch { /* yoksay */ } }
 // v6: "her sesi almasın": kapı seviyesi bir kereliğine en az 60
 if (!settings.v6) { settings.level = Math.max(Number(settings.level) || 0, 60); settings.v6 = true; try { saveSettings(); } catch { /* yoksay */ } }
 
@@ -726,12 +728,12 @@ async function getMic() {
    Seviye 0-100: yükseldikçe eşik artar, alçak/yüksek frekans kesimi sertleşir. */
 const lerp = (a, b, t) => a + (b - a) * t;
 const lvl = () => Math.min(100, Math.max(0, Number(settings.level ?? 90))) / 100;
-const gateOpen = () => lerp(0.004, 0.05, lvl());          // en düşük açılma eşiği (mutlak)
+const gateOpen = () => lerp(0.008, 0.09, lvl());          // en düşük açılma eşiği (mutlak)
 const gateClose = () => gateOpen() * 0.6;
-const gateHold = () => lerp(500, 250, lvl());              // konuşma bitince kapı kaç ms açık kalsın
-const cutoff = () => lerp(80, 260, lvl());                 // alçak ses kesimi (Hz)
-const hiCut = () => lerp(12000, 6500, lvl());              // yüksek ses kesimi (Hz)
-const floorMult = () => lerp(1.8, 5.5, lvl());             // ortam gürültüsünün kaç katı = konuşma
+const gateHold = () => lerp(450, 160, lvl());              // konuşma bitince kapı kaç ms açık kalsın
+const cutoff = () => lerp(100, 300, lvl());                 // alçak ses kesimi (Hz)
+const hiCut = () => lerp(10000, 5000, lvl());              // yüksek ses kesimi (Hz)
+const floorMult = () => lerp(2.5, 8, lvl());             // ortam gürültüsünün kaç katı = konuşma
 const closedGain = () => (lvl() >= 0.6 ? 0 : 0.12);        // kapalıyken kalan ses
 /* Gürültü kapısı ses iş parçacığında çalışır: oyun açıkken / sekme arkadayken zamanlayıcı gibi yavaşlamaz.
    Kısa tıkırtıları (klavye, fare) elemek için sesin ~20 ms sürmesini ister; ses 25 ms geciktirilir,
@@ -792,12 +794,12 @@ class YankiGate extends AudioWorkletProcessor {
       this.since += dt;
       if (this.fresh >= 80) {                                  // her 10 ms'de bir bak
         this.fresh = 0;
-        this.voiced = this.env > openTh * 0.5 && this.periodicity() > 0.45 ? this.voiced + 1 : 0;
-        if (this.voiced >= 3) this.since = 0;                  // ~30 ms süren titreşim = konuşma
+        this.voiced = this.env > openTh * 0.5 && this.periodicity() > 0.55 ? this.voiced + 1 : 0;
+        if (this.voiced >= 4) this.since = 0;                  // ~30 ms süren titreşim = konuşma
       }
     }
     // Konuşma modu: açılmak için insan sesi gerekir; 250 ms boyunca duyulmazsa gürültü sürse de kapanır
-    const speech = !c.voice || this.since < (this.open ? 250 : 15);
+    const speech = !c.voice || this.since < (this.open ? 180 : 15);
     if (!speech) { this.loud = 0; this.open = false; }
     else if (this.open ? this.env > closeTh : (c.voice ? this.env > openTh * 0.5 : rms > openTh)) {
       this.loud += dt;
